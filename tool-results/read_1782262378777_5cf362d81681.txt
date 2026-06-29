@@ -1,0 +1,702 @@
+     1→     1→'use client';
+     2→     2→
+     3→     3→import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
+     4→     4→import { motion, AnimatePresence } from 'framer-motion';
+     5→     5→import {
+     6→     6→  Card, CardContent, CardHeader, CardTitle, CardDescription,
+     7→     7→} from '@/components/ui/card';
+     8→     8→import { Button } from '@/components/ui/button';
+     9→     9→import { Badge } from '@/components/ui/badge';
+    10→    10→import { Progress } from '@/components/ui/progress';
+    11→    11→import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+    12→    12→import { Textarea } from '@/components/ui/textarea';
+    13→    13→import { Separator } from '@/components/ui/separator';
+    14→    14→import { ScrollArea } from '@/components/ui/scroll-area';
+    15→    15→import { Input } from '@/components/ui/input';
+    16→    16→import { Label } from '@/components/ui/label';
+    17→    17→import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+    18→    18→import {
+    19→    19→  Collapsible,
+    20→    20→  CollapsibleContent,
+    21→    21→  CollapsibleTrigger,
+    22→    22→} from '@/components/ui/collapsible';
+    23→    23→import {
+    24→    24→  Tooltip, TooltipContent, TooltipProvider, TooltipTrigger,
+    25→    25→} from '@/components/ui/tooltip';
+    26→    26→import {
+    27→    27→  Target, TrendingUp, TrendingDown, RotateCcw, Trash2, Zap,
+    28→    28→  BarChart3, Activity, Brain, Shield, ChevronUp, ChevronDown,
+    29→    29→  Upload, History, Sparkles, AlertCircle, CheckCircle2, XCircle,
+    30→    30→  Minus, Gauge, Crown, Flame, Snowflake, Waves, Eye, Filter,
+    31→    31→  Database, ShieldCheck, BookOpen, Lightbulb, Settings, Server,
+    32→    32→  RefreshCw, Link2, Wifi, WifiOff, Timer, Trophy,
+    33→    33→  Copy, Lock, ExternalLink, Cloud, CloudOff, KeyRound, Clipboard,
+    34→    34→  Disc3, Ban, Clock, Layers, Repeat, AlertTriangle, FlaskConical, Scale, Cpu, X,
+    35→    35→} from 'lucide-react';
+    36→    36→import {
+    37→    37→  Dozen, Prediction, SystemPrediction, PatternType,
+    38→    38→  getDozen, isRed, isBlack, DOZEN_COLORS, DOZEN_BG_COLORS,
+    39→    39→  DOZEN_LABELS, formatPrediction, RED_NUMBERS, BLACK_NUMBERS,
+    40→    40→} from '@/lib/roulette/types';
+    41→    41→// ===== x4 Survivor X integration (63-model self-learning ensemble) =====
+    42→    42→import {
+    43→    43→  runEnsemble, updateLearning, captureVotes, loadModels, saveModels, resetLearning, createModels,
+    44→    44→  TOTAL_MODELS, MODEL_CATEGORIES,
+    45→    45→} from '@/lib/ai-ensemble';
+    46→    46→import type { AIModel, EnsembleResult, ModelOutput } from '@/lib/ai-ensemble';
+    47→    47→import { analyze as survivorAnalyze } from '@/lib/roulette-analysis';
+    48→    48→import type { AnalysisResult as SurvivorAnalysisResult } from '@/lib/roulette-analysis';
+    49→    49→
+    50→    50→// =============================================================================
+    51→    51→// Safe JSON helper — never crashes on HTML error pages
+    52→    52→// =============================================================================
+    53→    53→// When the API returns a 500, Next.js renders an HTML error page (<!DOCTYPE...>).
+    54→    54→// Calling res.json() on that throws "Unexpected token '<'". This helper checks
+    55→    55→// res.ok first and returns a structured error object instead of crashing.
+    56→    56→async function safeJson<T = Record<string, unknown>>(res: Response): Promise<T> {
+    57→    57→  if (!res.ok) {
+    58→    58→    // API returned an error (possibly HTML) — return a clean error object
+    59→    59→    return { error: `Server returned ${res.status}`, success: false } as unknown as T;
+    60→    60→  }
+    61→    61→  // Response is OK — parse JSON safely
+    62→    62→  try {
+    63→    63→    return await res.json() as T;
+    64→    64→  } catch {
+    65→    65→    return { error: 'Invalid JSON response', success: false } as unknown as T;
+    66→    66→  }
+    67→    67→}
+    68→    68→
+    69→    69→// =============================================================================
+    70→    70→// Types
+    71→    71→// =============================================================================
+    72→    72→
+    73→    73→interface PreviousResult {
+    74→    74→  system1: boolean;
+    75→    75→  system2: boolean;
+    76→    76→  system3: boolean;
+    77→    77→  combined: boolean;
+    78→    78→  previousNumber: number;
+    79→    79→  hitExcludedNumber?: boolean;
+    80→    80→}
+    81→    81→
+    82→    82→interface SystemStats {
+    83→    83→  total: number;
+    84→    84→  correct: number;
+    85→    85→  streak: number;
+    86→    86→  bestStreak: number;
+    87→    87→}
+    88→    88→
+    89→    89→interface ApiStats {
+    90→    90→  system1: SystemStats;
+    91→    91→  system2: SystemStats;
+    92→    92→  system3: SystemStats;
+    93→    93→  combined: SystemStats;
+    94→    94→}
+    95→    95→
+    96→    96→interface SpinData {
+    97→    97→  number: number;
+    98→    98→  dozen: Dozen;
+    99→    99→  timestamp: number;
+   100→   100→}
+   101→   101→
+   102→   102→interface ApiHistoryEntry {
+   103→   103→  uniqueId: number;
+   104→   104→  result: string;
+   105→   105→  triggerNumber: number;
+   106→   106→  totalNumber: number;
+   107→   107→  isWin: boolean;
+   108→   108→  explanation: string;
+   109→   109→  system1Result: string;
+   110→   110→  system2Result: string;
+   111→   111→  system3Result: string;
+   112→   112→  combinedResult: string;
+   113→   113→  patternType: PatternType;
+   114→   114→  /** Per-system WIN/MISS from backend */
+   115→   115→  system1Win?: boolean;
+   116→   116→  system2Win?: boolean;
+   117→   117→  system3Win?: boolean;
+   118→   118→  combinedWin?: boolean;
+   119→   119→  /** 6 numbers that were excluded from the bet */
+   120→   120→  excludeNumbers?: number[];
+   121→   121→  /** Did the actual number hit one of the excluded numbers? */
+   122→   122→  hitExcludedNumber?: boolean;
+   123→   123→  /** Source of the combined prediction (e.g. 'meta→beem+AdaptiveLearn') */
+   124→   124→  combinedSource?: string;
+   125→   125→  /** Running score after this spin (+1 for WIN, -1 for MISS) */
+   126→   126→  score?: number;
+   127→   127→  /** Score delta for this spin (+1 or -1) */
+   128→   128→  scoreDelta?: number;
+   129→   129→}
+   130→   130→
+   131→   131→/** Session metadata returned by listSessions API */
+   132→   132→interface SessionInfo {
+   133→   133→  sessionId: string;
+   134→   134→  createdAt: string;
+   135→   135→  lastActive: string;
+   136→   136→  spinCount: number;
+   137→   137→  winCount: number;
+   138→   138→  lossCount: number;
+   139→   139→  firstNumber: number | null;
+   140→   140→  lastNumber: number | null;
+   141→   141→}
+   142→   142→
+   143→   143→/** A saved date range that can be re-used for delete operations. */
+   144→   144→interface SavedRange {
+   145→   145→  id: string;
+   146→   146→  label: string;
+   147→   147→  startDate: string;
+   148→   148→  endDate: string; // 'now' = current time at delete
+   149→   149→  createdAt: string;
+   150→   150→}
+   151→   151→
+   152→   152→/** A delete secret + its full API URL. */
+   153→   153→interface DeleteSecretWithUrl {
+   154→   154→  secret: string;
+   155→   155→  rangeId: string | null;
+   156→   156→  label: string;
+   157→   157→  createdAt: string;
+   158→   158→  expiresAt: string | null;
+   159→   159→  uses: number;
+   160→   160→  lastUsedAt: string | null;
+   161→   161→  apiUrl: string;
+   162→   162→}
+   163→   163→
+   164→   164→interface MetaInfo {
+   165→   165→  dominantSource: string;
+   166→   166→  agreementLevel: number;
+   167→   167→  entropyScore: number;
+   168→   168→  signalQuality: number;
+   169→   169→  bayesianConfidence: number;
+   170→   170→  anomalyDetected: boolean;
+   171→   171→  metaSelectedSystem: string;
+   172→   172→  fusionWeights: Record<string, number>;
+   173→   173→}
+   174→   174→
+   175→   175→interface LearningInsights {
+   176→   176→  totalPatterns: number;
+   177→   177→  totalMissPatterns: number;
+   178→   178→  preventionRules: { condition: string; action: string; confidence: number; source: string }[];
+   179→   179→  confidenceAdjustment: number;
+   180→   180→  dozenBlacklist: number[];
+   181→   181→  dozenBoost: number[];
+   182→   182→}
+   183→   183→
+   184→   184→interface PersistentStats {
+   185→   185→  totalSpins: number;
+   186→   186→  totalPredictions: number;
+   187→   187→  totalWins: number;
+   188→   188→  totalMisses: number;
+   189→   189→  globalWinRate: number;
+   190→   190→  totalPatternsLearned: number;
+   191→   191→  totalMissPatterns: number;
+   192→   192→  bestSystem: string;
+   193→   193→  recentWinRate: number;
+   194→   194→}
+   195→   195→
+   196→   196→// =============================================================================
+   197→   197→// Types: Supabase Setup Status (mirrors xgboost-service /api/supabase-status)
+   198→   198→// =============================================================================
+   199→   199→
+   200→   200→interface SupabaseStatus {
+   201→   201→  /** Whether the xgboost-service was reachable */
+   202→   202→  connected?: boolean;
+   203→   203→  /** The Supabase project URL configured in env (if any) */
+   204→   204→  supabase_url?: string;
+   205→   205→  /** Whether NEXT_PUBLIC_SUPABASE_URL + anon key are both set */
+   206→   206→  credentials_set?: boolean;
+   207→   207→  /** Whether all 5 xgb_* tables exist in the Supabase project */
+   208→   208→  tables_exist?: boolean;
+   209→   209→  /** List of xgb_* tables that are missing */
+   210→   210→  missing_tables?: string[];
+   211→   211→  /** Whether SUPABASE_DB_PASSWORD is set in env */
+   212→   212→  db_password_set?: boolean;
+   213→   213→  /** Which learning DB the service is currently using: 'supabase' | 'sqlite' */
+   214→   214→  current_db_type?: 'supabase' | 'sqlite';
+   215→   215→  /** Short human-readable hint from the service */
+   216→   216→  setup_hint?: string;
+   217→   217→  /** Diagnostic message (e.g. on connection failure) */
+   218→   218→  message?: string;
+   219→   219→}
+   220→   220→
+   221→   221→// AI System entry from the registry (mirrors src/lib/roulette/ai-systems-registry.ts)
+   222→   222→interface AISystemEntry {
+   223→   223→  id: string;
+   224→   224→  name: string;
+   225→   225→  description: string;
+   226→   226→  category: string;
+   227→   227→  active: boolean;
+   228→   228→  learnFromOutcome: boolean;
+   229→   229→  complexity: 'Core' | 'Advanced' | 'Expert' | 'Research';
+   230→   230→}
+   231→   231→
+   232→   232→
+   233→   233→// =============================================================================
+   234→   234→
+   235→   235→function NumberButton({ num, onClick, disabled }: {
+   236→   236→  num: number; onClick: (n: number) => void; disabled?: boolean;
+   237→   237→}) {
+   238→   238→  const isZero = num === 0;
+   239→   239→  const isRedNum = isRed(num);
+   240→   240→  const bgClass = isZero
+   241→   241→    ? 'bg-green-600 hover:bg-green-700'
+   242→   242→    : isRedNum
+   243→   243→    ? 'bg-red-600 hover:bg-red-700'
+   244→   244→    : 'bg-zinc-800 hover:bg-zinc-900';
+   245→   245→
+   246→   246→  return (
+   247→   247→    <motion.button
+   248→   248→      whileHover={{ scale: 1.1 }}
+   249→   249→      whileTap={{ scale: 0.9 }}
+   250→   250→      disabled={disabled}
+   251→   251→      onClick={() => onClick(num)}
+   252→   252→      className={`${bgClass} text-white font-bold rounded-lg w-9 h-9 sm:w-10 sm:h-10 text-xs sm:text-sm flex items-center justify-center transition-colors disabled:opacity-50 shadow-md`}
+   253→   253→    >
+   254→   254→      {num}
+   255→   255→    </motion.button>
+   256→   256→  );
+   257→   257→}
+   258→   258→
+   259→   259→// =============================================================================
+   260→   260→// Helper: Dozen Badge
+   261→   261→// =============================================================================
+   262→   262→
+   263→   263→function DozenBadge({ dozen, size = 'sm' }: { dozen: number; size?: 'sm' | 'lg' }) {
+   264→   264→  const colors: Record<number, string> = {
+   265→   265→    0: 'bg-gray-500 text-white',
+   266→   266→    1: 'bg-emerald-500 text-white',
+   267→   267→    2: 'bg-amber-500 text-white',
+   268→   268→    3: 'bg-rose-500 text-white',
+   269→   269→  };
+   270→   270→  const labels: Record<number, string> = { 0: '0', 1: 'D1', 2: 'D2', 3: 'D3' };
+   271→   271→  const sizeClass = size === 'lg' ? 'px-3 py-1 text-sm' : 'px-2 py-0.5 text-xs';
+   272→   272→  return (
+   273→   273→    <span className={`inline-flex items-center justify-center rounded font-bold ${sizeClass} ${colors[dozen] || 'bg-gray-300'}`}>
+   274→   274→      {labels[dozen]}
+   275→   275→    </span>
+   276→   276→  );
+   277→   277→}
+   278→   278→
+   279→   279→// =============================================================================
+   280→   280→// Helper: Stat Card
+   281→   281→// =============================================================================
+   282→   282→
+   283→   283→function StatCard({ label, value, icon: Icon, color }: {
+   284→   284→  label: string; value: string | number; icon: React.ElementType; color: string;
+   285→   285→}) {
+   286→   286→  return (
+   287→   287→    <Card className="p-3 shadow-sm">
+   288→   288→      <div className="flex items-center justify-between">
+   289→   289→        <div className="space-y-0.5">
+   290→   290→          <p className="text-[10px] sm:text-xs text-muted-foreground">{label}</p>
+   291→   291→          <p className={`text-lg sm:text-2xl font-bold ${color}`}>{value}</p>
+   292→   292→        </div>
+   293→   293→        <Icon className={`w-4 h-4 sm:w-5 sm:h-5 ${color}`} />
+   294→   294→      </div>
+   295→   295→    </Card>
+   296→   296→  );
+   297→   297→}
+   298→   298→
+   299→   299→// =============================================================================
+   300→   300→// Helper: AI System Card
+   301→   301→// =============================================================================
+   302→   302→
+   303→   303→function AISystemCard({ icon: Icon, title, metric, status, statusColor }: {
+   304→   304→  icon: React.ElementType; title: string; metric: string;
+   305→   305→  status: string; statusColor: string;
+   306→   306→}) {
+   307→   307→  return (
+   308→   308→    <Card className="p-3 shadow-sm">
+   309→   309→      <div className="flex items-start gap-2">
+   310→   310→        <Icon className="w-4 h-4 mt-0.5 text-muted-foreground shrink-0" />
+   311→   311→        <div className="min-w-0 flex-1">
+   312→   312→          <p className="text-xs font-semibold truncate">{title}</p>
+   313→   313→          <p className="text-[10px] text-muted-foreground mt-0.5">{metric}</p>
+   314→   314→          <Badge className={`text-[10px] mt-1 ${statusColor}`}>{status}</Badge>
+   315→   315→        </div>
+   316→   316→      </div>
+   317→   317→    </Card>
+   318→   318→  );
+   319→   319→}
+   320→   320→
+   321→   321→// =============================================================================
+   322→   322→// Main Page
+   323→   323→// =============================================================================
+   324→   324→
+   325→   325→export default function RoulettePage() {
+   326→   326→  // ---- State ----
+   327→   327→  const [spins, setSpins] = useState<SpinData[]>([]);
+   328→   328→  const [history, setHistory] = useState<ApiHistoryEntry[]>([]);
+   329→   329→  const [prediction, setPrediction] = useState<SystemPrediction | null>(null);
+   330→   330→  const [previousResult, setPreviousResult] = useState<PreviousResult | null>(null);
+   331→   331→  const [stats, setStats] = useState<ApiStats>({
+   332→   332→    system1: { total: 0, correct: 0, streak: 0, bestStreak: 0 },
+   333→   333→    system2: { total: 0, correct: 0, streak: 0, bestStreak: 0 },
+   334→   334→    system3: { total: 0, correct: 0, streak: 0, bestStreak: 0 },
+   335→   335→    combined: { total: 0, correct: 0, streak: 0, bestStreak: 0 },
+   336→   336→  });
+   337→   337→  const [totalSpins, setTotalSpins] = useState(0);
+   338→   338→  const [winRate, setWinRate] = useState(0);
+   339→   339→  const [score, setScore] = useState(0);
+   340→   340→  const [dozenDistribution, setDozenDistribution] = useState<Record<number, number>>({ 0: 0, 1: 0, 2: 0, 3: 0 });
+   341→   341→  const [recentWinRate, setRecentWinRate] = useState(0);
+   342→   342→  const [metaInfo, setMetaInfo] = useState<MetaInfo | null>(null);
+   343→   343→  /** 6 numbers to exclude from predicted dozens (least likely to hit) */
+   344→   344→  const [excludeNumbers, setExcludeNumbers] = useState<number[]>([]);
+   345→   345→  const [loading, setLoading] = useState(false);
+   346→   346→  const [bulkInput, setBulkInput] = useState('');
+   347→   347→  const [resultFlash, setResultFlash] = useState<'win' | 'loss' | null>(null);
+   348→   348→  const [lastAddedNumber, setLastAddedNumber] = useState<number | null>(null);
+   349→   349→  const [entropyScore, setEntropyScore] = useState(1.585);
+   350→   350→  const [signalQuality, setSignalQuality] = useState(0.5);
+   351→   351→  const [anomalyDetected, setAnomalyDetected] = useState(false);
+   352→   352→  const [oscillationDetected, setOscillationDetected] = useState(false);
+   353→   353→  const [chiSquareSignificant, setChiSquareSignificant] = useState(false);
+   354→   354→  const [bayesianEvidence, setBayesianEvidence] = useState(0);
+   355→   355→  const [metaBestSystem, setMetaBestSystem] = useState('combined');
+   356→   356→  // Stable session ID — persists in localStorage so page reloads reuse the same session
+   357→   357→  const [sessionId] = useState(() => {
+   358→   358→    if (typeof window !== 'undefined') {
+   359→   359→      const stored = localStorage.getItem('roulette-session-id');
+   360→   360→      if (stored) return stored;
+   361→   361→      const newId = `session-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+   362→   362→      localStorage.setItem('roulette-session-id', newId);
+   363→   363→      return newId;
+   364→   364→    }
+   365→   365→    return `session-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+   366→   366→  });
+   367→   367→  const [learningInsights, setLearningInsights] = useState<LearningInsights | null>(null);
+   368→   368→  const [persistentStats, setPersistentStats] = useState<PersistentStats | null>(null);
+   369→   369→  const [historicalSpinsLoaded, setHistoricalSpinsLoaded] = useState(0);
+   370→   370→  const [loadHistoryResult, setLoadHistoryResult] = useState<{ success: boolean; spinsLoaded?: number; error?: string } | null>(null);
+   371→   371→  const [loadingHistory, setLoadingHistory] = useState(false);
+   372→   372→  const [setupDbResult, setSetupDbResult] = useState<{ success: boolean; message?: string; error?: string; missingTables?: string[]; hint?: string } | null>(null);
+   373→   373→  const [loadingSetupDb, setLoadingSetupDb] = useState(false);
+   374→   374→
+   375→   375→  // ---- Supabase Setup Status ----
+   376→   376→  // Tracks the state of the xgboost-service's Supabase integration
+   377→   377→  // (whether credentials are set, whether xgb_* tables exist, etc.)
+   378→   378→  const [supabaseStatus, setSupabaseStatus] = useState<SupabaseStatus | null>(null);
+   379→   379→  const [supabaseSetupOpen, setSupabaseSetupOpen] = useState(false);
+   380→   380→  const [dbPassword, setDbPassword] = useState('');
+   381→   381→  const [creatingTables, setCreatingTables] = useState(false);
+   382→   382→  const [supabaseStatusLoading, setSupabaseStatusLoading] = useState(false);
+   383→   383→  const [setupMessage, setSetupMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
+   384→   384→  const [copyingSql, setCopyingSql] = useState(false);
+   385→   385→
+   386→   386→  // Data Management — date-range delete
+   387→   387→  const [deleteStartDate, setDeleteStartDate] = useState('');
+   388→   388→  const [deleteEndDate, setDeleteEndDate] = useState('');
+   389→   389→  const [deletingData, setDeletingData] = useState(false);
+   390→   390→  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+   391→   391→  const [deleteResult, setDeleteResult] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
+   392→   392→
+   393→   393→  // ===== SAVED RANGES + DELETE SECRETS =====
+   394→   394→  const [savedRanges, setSavedRanges] = useState<SavedRange[]>([]);
+   395→   395→  const [deleteSecrets, setDeleteSecrets] = useState<DeleteSecretWithUrl[]>([]);
+   396→   396→  const [newRangeLabel, setNewRangeLabel] = useState('');
+   397→   397→  const [newRangeStart, setNewRangeStart] = useState('');
+   398→   398→  const [newRangeEnd, setNewRangeEnd] = useState('now'); // 'now' = current time at delete
+   399→   399→  const [secretLabel, setSecretLabel] = useState('');
+   400→   400→  const [secretRangeId, setSecretRangeId] = useState<string>(''); // '' = unlimited (delete ALL)
+   401→   401→  const [secretExpiry, setSecretExpiry] = useState(''); // '' = never expires
+   402→   402→  const [rangeDeleteMsg, setRangeDeleteMsg] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
+   403→   403→
+   404→   404→  // Load saved ranges + secrets on demand
+   405→   405→  const refreshSavedRanges = useCallback(async () => {
+   406→   406→    try {
+   407→   407→      const res = await fetch('/api/roulette', {
+   408→   408→        method: 'POST', headers: { 'Content-Type': 'application/json' },
+   409→   409→        body: JSON.stringify({ action: 'listSavedRanges' }),
+   410→   410→      });
+   411→   411→      const data = await safeJson<{ success?: boolean; ranges?: SavedRange[] }>(res);
+   412→   412→      if (data.success && data.ranges) setSavedRanges(data.ranges);
+   413→   413→    } catch { /* ignore */ }
+   414→   414→  }, []);
+   415→   415→
+   416→   416→  const refreshDeleteSecrets = useCallback(async () => {
+   417→   417→    try {
+   418→   418→      const res = await fetch('/api/roulette', {
+   419→   419→        method: 'POST', headers: { 'Content-Type': 'application/json' },
+   420→   420→        body: JSON.stringify({ action: 'listDeleteSecrets' }),
+   421→   421→      });
+   422→   422→      const data = await safeJson<{ success?: boolean; secrets?: DeleteSecretWithUrl[] }>(res);
+   423→   423→      if (data.success && data.secrets) {
+   424→   424→        // Build the API URL client-side using the CURRENT site origin so the
+   425→   425→        // displayed URL always matches the actual deployed site (not localhost).
+   426→   426→        const origin = typeof window !== 'undefined' ? window.location.origin : '';
+   427→   427→        const withUrls = data.secrets.map((s) => ({
+   428→   428→          ...s,
+   429→   429→          apiUrl: `${origin}/api/range-delete?secret=${s.secret}`,
+   430→   430→        }));
+   431→   431→        setDeleteSecrets(withUrls);
+   432→   432→      }
+   433→   433→    } catch { /* ignore */ }
+   434→   434→  }, []);
+   435→   435→
+   436→   436→  // Save a new date range
+   437→   437→  const handleSaveRange = useCallback(async () => {
+   438→   438→    if (!newRangeStart) {
+   439→   439→      setRangeDeleteMsg({ type: 'error', text: 'শুরুর তারিখ দিন' });
+   440→   440→      return;
+   441→   441→    }
+   442→   442→    try {
+   443→   443→      const res = await fetch('/api/roulette', {
+   444→   444→        method: 'POST', headers: { 'Content-Type': 'application/json' },
+   445→   445→        body: JSON.stringify({ action: 'saveDateRange', label: newRangeLabel || `Range ${newRangeStart}`, startDate: newRangeStart, endDate: newRangeEnd || 'now' }),
+   446→   446→      });
+   447→   447→      const data = await safeJson<{ success?: boolean }>(res);
+   448→   448→      if (data.success) {
+   449→   449→        setRangeDeleteMsg({ type: 'success', text: 'তারিখ সেভ হয়েছে — এখন যেকোনো সময় Delete বোতামে ক্লিক করলেই এই range এর data মুছবে' });
+   450→   450→        setNewRangeLabel(''); setNewRangeStart(''); setNewRangeEnd('now');
+   451→   451→        await refreshSavedRanges();
+   452→   452→      }
+   453→   453→    } catch (err) {
+   454→   454→      setRangeDeleteMsg({ type: 'error', text: 'Save error: ' + String(err) });
+   455→   455→    }
+   456→   456→  }, [newRangeLabel, newRangeStart, newRangeEnd, refreshSavedRanges]);
+   457→   457→
+   458→   458→  // Delete using a saved range (the persistent delete button)
+   459→   459→  const handleDeleteBySavedRange = useCallback(async (rangeId: string) => {
+   460→   460→    setDeletingData(true);
+   461→   461→    try {
+   462→   462→      const res = await fetch('/api/roulette', {
+   463→   463→        method: 'POST', headers: { 'Content-Type': 'application/json' },
+   464→   464→        body: JSON.stringify({ action: 'deleteBySavedRange', rangeId }),
+   465→   465→      });
+   466→   466→      const data = await safeJson<{ success?: boolean; spinsDeleted?: number; predictionsDeleted?: number; predictionHistoryDeleted?: number }>(res);
+   467→   467→      if (data.success) {
+   468→   468→        setRangeDeleteMsg({ type: 'success', text: `✓ মুছে ফেলা হয়েছে — ${data.spinsDeleted || 0} spin, ${data.predictionsDeleted || 0} prediction, ${data.predictionHistoryDeleted || 0} history` });
+   469→   469→      } else {
+   470→   470→        setRangeDeleteMsg({ type: 'error', text: 'মুছতে সমস্যা হয়েছে' });
+   471→   471→      }
+   472→   472→    } catch (err) {
+   473→   473→      setRangeDeleteMsg({ type: 'error', text: 'Delete error: ' + String(err) });
+   474→   474→    } finally {
+   475→   475→      setDeletingData(false);
+   476→   476→    }
+   477→   477→  }, []);
+   478→   478→
+   479→   479→  // Delete a saved range entry
+   480→   480→  const handleDeleteSavedRange = useCallback(async (rangeId: string) => {
+   481→   481→    try {
+   482→   482→      await fetch('/api/roulette', {
+   483→   483→        method: 'POST', headers: { 'Content-Type': 'application/json' },
+   484→   484→        body: JSON.stringify({ action: 'deleteSavedRange', rangeId }),
+   485→   485→      });
+   486→   486→      await refreshSavedRanges();
+   487→   487→    } catch { /* ignore */ }
+   488→   488→  }, [refreshSavedRanges]);
+   489→   489→
+   490→   490→  // Generate a new delete secret
+   491→   491→  const handleGenerateSecret = useCallback(async () => {
+   492→   492→    try {
+   493→   493→      const res = await fetch('/api/roulette', {
+   494→   494→        method: 'POST', headers: { 'Content-Type': 'application/json' },
+   495→   495→        body: JSON.stringify({
+   496→   496→          action: 'generateDeleteSecret',
+   497→   497→          label: secretLabel || 'Delete Secret',
+   498→   498→          rangeId: secretRangeId || null, // null = unlimited (delete ALL)
+   499→   499→          expiresAt: secretExpiry ? new Date(secretExpiry + 'T23:59:59').toISOString() : null,
+   500→   500→        }),
+   501→   501→      });
+   502→   502→      const data = await safeJson<{ success?: boolean; secret?: { secret: string } }>(res);
+   503→   503→      if (data.success) {
+   504→   504→        // Build the full API URL client-side using current site origin
+   505→   505→        const origin = typeof window !== 'undefined' ? window.location.origin : '';
+   506→   506→        const apiUrl = data.secret ? `${origin}/api/range-delete?secret=${data.secret.secret}` : '';
+   507→   507→        setRangeDeleteMsg({ type: 'success', text: `নতুন secret তৈরি হয়েছে! API URL: ${apiUrl}` });
+   508→   508→        setSecretLabel(''); setSecretRangeId(''); setSecretExpiry('');
+   509→   509→        await refreshDeleteSecrets();
+   510→   510→      }
+   511→   511→    } catch (err) {
+   512→   512→      setRangeDeleteMsg({ type: 'error', text: 'Secret generate error: ' + String(err) });
+   513→   513→    }
+   514→   514→  }, [secretLabel, secretRangeId, secretExpiry, refreshDeleteSecrets]);
+   515→   515→
+   516→   516→  // Delete a secret
+   517→   517→  const handleDeleteSecret = useCallback(async (secret: string) => {
+   518→   518→    try {
+   519→   519→      await fetch('/api/roulette', {
+   520→   520→        method: 'POST', headers: { 'Content-Type': 'application/json' },
+   521→   521→        body: JSON.stringify({ action: 'deleteDeleteSecret', secret }),
+   522→   522→      });
+   523→   523→      await refreshDeleteSecrets();
+   524→   524→    } catch { /* ignore */ }
+   525→   525→  }, [refreshDeleteSecrets]);
+   526→   526→
+   527→   527→  // AI Systems registry (100+ systems)
+   528→   528→  const [aiSystems, setAiSystems] = useState<AISystemEntry[] | null>(null);
+   529→   529→  const [aiSystemsLoading, setAiSystemsLoading] = useState(false);
+   530→   530→
+   531→   531→  // Auto-train & recovery status
+   532→   532→  const [autoTrainStatus, setAutoTrainStatus] = useState<{
+   533→   533→    lastPredictionVerified: boolean;
+   534→   534→    winsThisVerification: number;
+   535→   535→    missesThisVerification: number;
+   536→   536→    patternMemorySaved: boolean;
+   537→   537→    totalSpinsInEngine: number;
+   538→   538→    xgboostAutoTrained: boolean;
+   539→   539→    consecutiveMisses: number;
+   540→   540→    recoveryMode: boolean;
+   541→   541→  } | null>(null);
+   542→   542→
+   543→   543→  // Database health status
+   544→   544→  const [dbHealth, setDbHealth] = useState<{
+   545→   545→    dbFileExists: boolean;
+   546→   546→    dbFileSize: number;
+   547→   547→    totalSpinsInDB: number;
+   548→   548→    totalPredictions: number;
+   549→   549→    totalPatterns: number;
+   550→   550→    totalMissPatterns: number;
+   551→   551→    status: string;
+   552→   552→  } | null>(null);
+   553→   553→
+   554→   554→  // XGBoost Settings State
+   555→   555→  const [xgboostServerUrl, setXgboostServerUrl] = useState('');
+   556→   556→  const [xgboostEnabled, setXgboostEnabled] = useState(false);
+   557→   557→  const [xgboostStatus, setXgboostStatus] = useState<Record<string, unknown> | null>(null);
+   558→   558→  const [xgboostTraining, setXgboostTraining] = useState(false);
+   559→   559→  const [xgboostTrainResult, setXgboostTrainResult] = useState<{ success: boolean; accuracy?: number; error?: string; trainingSpins?: number } | null>(null);
+   560→   560→  const [testingConnection, setTestingConnection] = useState(false);
+   561→   561→  const [trainingSpinCount, setTrainingSpinCount] = useState<number>(0); // 0 = ALL spins
+   562→   562→
+   563→   563→  // Auto Play State
+   564→   564→  const [isAutoPlaying, setIsAutoPlaying] = useState(false);
+   565→   565→  const [autoPlayDelay, setAutoPlayDelay] = useState(1); // seconds
+   566→   566→  const [customDelayInput, setCustomDelayInput] = useState(''); // custom delay input
+   567→   567→  const [isBulkAutoPlaying, setIsBulkAutoPlaying] = useState(false); // bulk input sequential play
+   568→   568→  const [bulkAutoPlayQueue, setBulkAutoPlayQueue] = useState<number[]>([]); // queue of numbers to add
+   569→   569→  const [bulkAutoPlayProgress, setBulkAutoPlayProgress] = useState({ current: 0, total: 0 }); // progress tracking
+   570→   570→  const [bulkDelay, setBulkDelay] = useState(1); // separate delay for bulk sequential
+   571→   571→  const [bulkCustomDelayInput, setBulkCustomDelayInput] = useState(''); // custom delay input for bulk
+   572→   572→  const [isBulkRunning, setIsBulkRunning] = useState(false); // Run/Off toggle for bulk sequential
+   573→   573→
+   574→   574→  // AdaptiveLearner & Simulation State
+   575→   575→  const [simulationRunning, setSimulationRunning] = useState(false);
+   576→   576→  const [simulationResult, setSimulationResult] = useState<{
+   577→   577→    learningOn: Record<string, unknown>;
+   578→   578→    learningOff: Record<string, unknown>;
+   579→   579→  } | null>(null);
+   580→   580→  const [adaptiveMetrics, setAdaptiveMetrics] = useState<Record<string, unknown> | null>(null);
+   581→   581→
+   582→   582→  // Feature Tracking State (for AI Features Dashboard)
+   583→   583→  const [featureTracking, setFeatureTracking] = useState({
+   584→   584→    autoTrainCount: 0,
+   585→   585→    learningCount: 0,
+   586→   586→    missLearningCount: 0,
+   587→   587→    missAvoidCount: 0,
+   588→   588→    confidenceCalibrations: 0,
+   589→   589→    decayMemoryCount: 0,
+   590→   590→    anomalyDetections: 0,
+   591→   591→  });
+   592→   592→
+   593→   593→  // ===== x4 Survivor X — 63-model self-learning ensemble =====
+   594→   594→  // Auto-fed from dozenv38's prediction history (WIN/MISS outcomes). The user's
+   595→   595→  // real spins drive this ensemble automatically — no manual entry needed.
+   596→   596→  const [sxModels, setSxModels] = useState<AIModel[]>(() => loadModels());
+   597→   597→  const [sxShowModels, setSxShowModels] = useState(false);
+   598→   598→  const [sxShowClassical, setSxShowClassical] = useState(false);
+   599→   599→  // Track the previous length + votes so the ensemble learns one entry at a time
+   600→   600→  const sxPrevVotesRef = useRef<Map<string, ModelOutput>>(new Map());
+   601→   601→  const sxPrevLenRef = useRef<number>(0);
+   602→   602→
+   603→   603→  // Derive the WIN/MISS bit sequence from dozenv38's prediction history.
+   604→   604→  // history entries are chronological (oldest → newest). isWin=true → WIN(1), else MISS(0).
+   605→   605→  const sxBits = useMemo<number[]>(() => {
+   606→   606→    return history
+   607→   607→      .filter(e => e.result === 'WIN' || e.result === 'MISS')
+   608→   608→      .map(e => e.isWin ? 1 : 0);
+   609→   609→  }, [history]);
+   610→   610→
+   611→   611→  // Derive display entries — each auto-fed spin (number + WIN/MISS) so the user
+   612→   612→  // can SEE exactly which clicks flowed from dozenv38 into the Survivor X ensemble.
+   613→   613→  // totalNumber = the number that actually came up (verified the prediction).
+   614→   614→  // triggerNumber = the spin that triggered the prediction being verified.
+   615→   615→  const sxEntries = useMemo(() => {
+   616→   616→    return history
+   617→   617→      .filter(e => e.result === 'WIN' || e.result === 'MISS')
+   618→   618→      .map(e => ({
+   619→   619→        outcome: e.isWin ? 'WIN' as const : 'MISS' as const,
+   620→   620→        number: e.triggerNumber ?? e.totalNumber ?? -1,
+   621→   621→        triggerNumber: e.triggerNumber ?? -1,
+   622→   622→        uniqueId: e.uniqueId,
+   623→   623→      }));
+   624→   624→  }, [history]);
+   625→   625→
+   626→   626→  // Run the 63-model ensemble on the auto-fed sequence
+   627→   627→  const sxEnsemble: EnsembleResult | null = useMemo(() => {
+   628→   628→    if (sxBits.length < 2) return null;
+   629→   629→    return runEnsemble(sxBits, sxModels);
+   630→   630→  }, [sxBits, sxModels]);
+   631→   631→
+   632→   632→  // LEARNING: when a new WIN/MISS outcome arrives from dozenv38's history,
+   633→   633→  // evaluate the ensemble's previous prediction and update model weights.
+   634→   634→  useEffect(() => {
+   635→   635→    if (sxBits.length === 0) return;
+   636→   636→    if (sxBits.length === sxPrevLenRef.current + 1) {
+   637→   637→      const actual = sxBits[sxBits.length - 1] as 0 | 1;
+   638→   638→      setSxModels(prev => updateLearning(prev, sxPrevVotesRef.current, actual));
+   639→   639→    }
+   640→   640→    sxPrevLenRef.current = sxBits.length;
+   641→   641→    if (sxEnsemble) sxPrevVotesRef.current = captureVotes(sxEnsemble.votes);
+   642→   642→  }, [sxBits, sxEnsemble]);
+   643→   643→
+   644→   644→  // Persist the 63 models' learning state to localStorage
+   645→   645→  useEffect(() => { saveModels(sxModels); }, [sxModels]);
+   646→   646→
+   647→   647→  // Classical analysis (x4 engine) on the same auto-fed sequence
+   648→   648→  const sxAnalysis = useMemo<SurvivorAnalysisResult>(() => {
+   649→   649→    const raw = history
+   650→   650→      .filter(e => e.result === 'WIN' || e.result === 'MISS')
+   651→   651→      .map(e => e.isWin ? 'win' : 'miss')
+   652→   652→      .join(',');
+   653→   653→    return survivorAnalyze(raw);
+   654→   654→  }, [history]);
+   655→   655→
+   656→   656→  const sxReset = useCallback(() => {
+   657→   657→    setSxModels(resetLearning());
+   658→   658→    sxPrevVotesRef.current = new Map();
+   659→   659→    sxPrevLenRef.current = 0;
+   660→   660→  }, []);
+   661→   661→
+   662→   662→  // ===== INVERT toggle =====
+   663→   663→  // When ON, the ensemble's prediction is FLIPPED: BET MISS → BET WIN, BET WIN → BET MISS.
+   664→   664→  // This also flips the hit-point scoring so correctness is measured against the inverted call.
+   665→   665→  const [sxInvert, setSxInvert] = useState(false);
+   666→   666→
+   667→   667→  // ===== SESSION MANAGER =====
+   668→   668→  const [sessionList, setSessionList] = useState<SessionInfo[]>([]);
+   669→   669→  const [sessionLoading, setSessionLoading] = useState(false);
+   670→   670→  const [sessionFilterStart, setSessionFilterStart] = useState('');
+   671→   671→  const [sessionFilterEnd, setSessionFilterEnd] = useState('');
+   672→   672→  const [sessionPanelOpen, setSessionPanelOpen] = useState(false);
+   673→   673→  const [sessionImportText, setSessionImportText] = useState('');
+   674→   674→  const [sessionShowImport, setSessionShowImport] = useState(false);
+   675→   675→  const [sessionConfirmDelete, setSessionConfirmDelete] = useState<string | null>(null);
+   676→   676→  const [sessionMessage, setSessionMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
+   677→   677→
+   678→   678→  // Load the session list from the backend
+   679→   679→  const refreshSessions = useCallback(async () => {
+   680→   680→    setSessionLoading(true);
+   681→   681→    try {
+   682→   682→      const res = await fetch('/api/roulette', {
+   683→   683→        method: 'POST',
+   684→   684→        headers: { 'Content-Type': 'application/json' },
+   685→   685→        body: JSON.stringify({ action: 'listSessions' }),
+   686→   686→      });
+   687→   687→      const data = await safeJson<{ success?: boolean; sessions?: SessionInfo[] }>(res);
+   688→   688→      if (data.success && Array.isArray(data.sessions)) {
+   689→   689→        setSessionList(data.sessions);
+   690→   690→      }
+   691→   691→    } catch (err) {
+   692→   692→      console.error('Session list error:', err);
+   693→   693→    } finally {
+   694→   694→      setSessionLoading(false);
+   695→   695→    }
+   696→   696→  }, []);
+   697→   697→
+   698→   698→  // Start a brand-new session (generates a new session ID, resets engine)
+   699→   699→  const startNewSession = useCallback(async () => {
+   700→   700→    try {
+   701→
+   702→[showing lines 1-700 of 5205; use offset=701 with limit to continue reading]

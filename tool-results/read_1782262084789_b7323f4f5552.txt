@@ -1,0 +1,744 @@
+     1→     1→// The Roulette Survivor X - Analysis Engine
+     2→     2→// Pure TypeScript port of the master analysis logic.
+     3→     3→// Input: raw string of "win"/"miss" (any separator, case-insensitive)
+     4→     4→// Output: structured analysis object.
+     5→     5→
+     6→     6→export type Outcome = 'WIN' | 'MISS'
+     7→     7→
+     8→     8→export interface SequenceOverview {
+     9→     9→  total: number
+    10→    10→  winCount: number
+    11→    11→  missCount: number
+    12→    12→  winRate: number
+    13→    13→  missRate: number
+    14→    14→}
+    15→    15→
+    16→    16→export interface CurrentState {
+    17→    17→  currentStreak: string
+    18→    18→  last5: Outcome[]
+    19→    19→  momentumDelta: number // pts
+    20→    20→  momentumLabel: string
+    21→    21→  phase: string
+    22→    22→  marketState: string
+    23→    23→}
+    24→    24→
+    25→    25→export interface StreakAnalysis {
+    26→    26→  longestWin: number
+    27→    27→  longestMiss: number
+    28→    28→  avgWin: number
+    29→    29→  avgMiss: number
+    30→    30→  totalWinRuns: number
+    31→    31→  totalMissRuns: number
+    32→    32→  missRunDistribution: { len: number; count: number; pct: number }[]
+    33→    33→  winRunDistribution: { len: number; count: number; pct: number }[]
+    34→    34→}
+    35→    35→
+    36→    36→export interface TransitionAnalysis {
+    37→    37→  WW: number; WM: number; MW: number; MM: number
+    38→    38→  pWW: number; pWM: number; pMW: number; pMM: number
+    39→    39→  persistenceAvg: number
+    40→    40→  reversalAvg: number
+    41→    41→  bias: string
+    42→    42→  edge: number // P(W|W) - P(W|M)
+    43→    43→}
+    44→    44→
+    45→    45→export interface TimeframeSignal {
+    46→    46→  label: string
+    47→    47→  winRate: number
+    48→    48→  wins: number
+    49→    49→  losses: number
+    50→    50→  signal: 'BULLISH' | 'BEARISH' | 'NEUTRAL'
+    51→    51→}
+    52→    52→
+    53→    53→export interface MultiTimeframe {
+    54→    54→  last10: TimeframeSignal
+    55→    55→  last25: TimeframeSignal
+    56→    56→  last50: TimeframeSignal
+    57→    57→  full: TimeframeSignal
+    58→    58→  consensus: string
+    59→    59→  consensusCount: string
+    60→    60→}
+    61→    61→
+    62→    62→export interface RecoveryRow {
+    63→    63→  k: number
+    64→    64→  count: number
+    65→    65→  wins: number
+    66→    66→  winRate: number
+    67→    67→  edge: number // vs baseline
+    68→    68→  trap: boolean
+    69→    69→}
+    70→    70→
+    71→    71→export interface ContinuationRow {
+    72→    72→  k: number
+    73→    73→  count: number
+    74→    74→  wins: number
+    75→    75→  winRate: number
+    76→    76→  edge: number
+    77→    77→}
+    78→    78→
+    79→    79→// MISS-side rows: probability of MISS given k prior outcomes of a type
+    80→    80→export interface MissRow {
+    81→    81→  k: number
+    82→    82→  count: number
+    83→    83→  misses: number
+    84→    84→  missRate: number // P(MISS | k prior)
+    85→    85→  edge: number // vs baseline miss rate
+    86→    86→}
+    87→    87→
+    88→    88→export interface PatternDiscovery {
+    89→    89→  recovery: RecoveryRow[]         // P(WIN | k misses)  — betting WIN after miss streak
+    90→    90→  continuation: ContinuationRow[] // P(WIN | k wins)   — betting WIN after win streak
+    91→    91→  missContinuation: MissRow[]     // P(MISS | k misses) — betting MISS after miss streak
+    92→    92→  winReversal: MissRow[]          // P(MISS | k wins)   — betting MISS to break win streak
+    93→    93→  alternatingFull: number
+    94→    94→  alternatingLast25: number
+    95→    95→  alternatingLast10: number
+    96→    96→  falseRecoveryCount: number
+    97→    97→  recentMMcluster: number // MM count in last 50
+    98→    98→  volatilityLast50: number
+    99→    99→  blockRepeats: { size: number; block: string; count: number; total: number; pct: number }[]
+   100→   100→}
+   101→   101→
+   102→   102→export interface PatternScores {
+   103→   103→  continuation: {
+   104→   104→    frequency: number; reliability: number; recency: number; stability: number; edge: number
+   105→   105→  }
+   106→   106→  recovery: {
+   107→   107→    frequency: number; reliability: number; recency: number; stability: number; edge: number
+   108→   108→  }
+   109→   109→}
+   110→   110→
+   111→   111→export interface SafeWindow {
+   112→   112→  bestEntry: string
+   113→   113→  bestContinuation: string
+   114→   114→  bestRecoveryZone: string
+   115→   115→  worstEntry: string
+   116→   116→  worstTrapZone: string
+   117→   117→}
+   118→   118→
+   119→   119→export interface ContradictionCheck {
+   120→   120→  supporting: string[]
+   121→   121→  conflicting: string[]
+   122→   122→  validity: string
+   123→   123→}
+   124→   124→
+   125→   125→export interface RiskAssessment {
+   126→   126→  level: string
+   127→   127→  dangerZones: string[]
+   128→   128→  avoidConditions: string[]
+   129→   129→}
+   130→   130→
+   131→   131→export interface ActionEngine {
+   132→   132→  action: 'BET WIN' | 'BET MISS' | 'WAIT' | 'SKIP'
+   133→   133→  confidence: number
+   134→   134→  risk: number
+   135→   135→  evidence: number
+   136→   136→  reasoning: string[]
+   137→   137→  betDirection: 'WIN' | 'MISS' | null  // which side to bet on (null if WAIT/SKIP)
+   138→   138→  betEdge: number  // edge of the recommended bet (pts vs baseline)
+   139→   139→  currentWinEdge: number  // best WIN-side edge at current streak
+   140→   140→  currentMissEdge: number // best MISS-side edge at current streak
+   141→   141→}
+   142→   142→
+   143→   143→export interface AdaptiveRule {
+   144→   144→  title: string
+   145→   145→  body: string
+   146→   146→}
+   147→   147→
+   148→   148→export interface FinalVerdict {
+   149→   149→  strongestEdge: string
+   150→   150→  biggestTrap: string
+   151→   151→  currentVerdict: string
+   152→   152→  conditionalArming: string[]
+   153→   153→}
+   154→   154→
+   155→   155→export interface AnalysisResult {
+   156→   156→  overview: SequenceOverview
+   157→   157→  current: CurrentState
+   158→   158→  streak: StreakAnalysis
+   159→   159→  transitions: TransitionAnalysis
+   160→   160→  multiTimeframe: MultiTimeframe
+   161→   161→  patterns: PatternDiscovery
+   162→   162→  patternScores: PatternScores
+   163→   163→  safeWindow: SafeWindow
+   164→   164→  contradiction: ContradictionCheck
+   165→   165→  risk: RiskAssessment
+   166→   166→  action: ActionEngine
+   167→   167→  rules: AdaptiveRule[]
+   168→   168→  verdict: FinalVerdict
+   169→   169→  parsed: Outcome[]
+   170→   170→  rawTail: string // last 50 as W/M string
+   171→   171→  error?: string
+   172→   172→}
+   173→   173→
+   174→   174→// ---------- helpers ----------
+   175→   175→function parseInput(raw: string): Outcome[] {
+   176→   176→  if (!raw) return []
+   177→   177→  // Split on anything that is not a letter (commas, spaces, newlines, etc.)
+   178→   178→  const tokens = raw
+   179→   179→    .toUpperCase()
+   180→   180→    .split(/[^A-Z]+/)
+   181→   181→    .filter(Boolean)
+   182→   182→  const out: Outcome[] = []
+   183→   183→  for (const t of tokens) {
+   184→   184→    if (t.startsWith('W')) out.push('WIN')
+   185→   185→    else if (t.startsWith('M')) out.push('MISS')
+   186→   186→    // ignore others
+   187→   187→  }
+   188→   188→  return out
+   189→   189→}
+   190→   190→
+   191→   191→function toBits(seq: Outcome[]): number[] {
+   192→   192→  return seq.map((x) => (x === 'WIN' ? 1 : 0))
+   193→   193→}
+   194→   194→
+   195→   195→function runs(seq: Outcome[]): [Outcome, number][] {
+   196→   196→  if (seq.length === 0) return []
+   197→   197→  const result: [Outcome, number][] = []
+   198→   198→  let cur: Outcome = seq[0]
+   199→   199→  let cnt = 1
+   200→   200→  for (let i = 1; i < seq.length; i++) {
+   201→   201→    if (seq[i] === cur) cnt++
+   202→   202→    else {
+   203→   203→      result.push([cur, cnt])
+   204→   204→      cur = seq[i]
+   205→   205→      cnt = 1
+   206→   206→    }
+   207→   207→  }
+   208→   208→  result.push([cur, cnt])
+   209→   209→  return result
+   210→   210→}
+   211→   211→
+   212→   212→function winRate(arr: number[]): number {
+   213→   213→  if (arr.length === 0) return 0
+   214→   214→  return (arr.reduce((a, b) => a + b, 0) / arr.length) * 100
+   215→   215→}
+   216→   216→
+   217→   217→function transitions(arr: number[]) {
+   218→   218→  let WW = 0, WM = 0, MW = 0, MM = 0
+   219→   219→  for (let i = 1; i < arr.length; i++) {
+   220→   220→    const a = arr[i - 1], b = arr[i]
+   221→   221→    if (a === 1 && b === 1) WW++
+   222→   222→    else if (a === 1 && b === 0) WM++
+   223→   223→    else if (a === 0 && b === 1) MW++
+   224→   224→    else MM++
+   225→   225→  }
+   226→   226→  return { WW, WM, MW, MM }
+   227→   227→}
+   228→   228→
+   229→   229→// After k consecutive outcome of type, P(next is WIN). Overlapping windows.
+   230→   230→function afterK(arr: number[], k: number, type: 0 | 1): { count: number; wins: number } {
+   231→   231→  let count = 0
+   232→   232→  let wins = 0
+   233→   233→  for (let i = k; i < arr.length; i++) {
+   234→   234→    let ok = true
+   235→   235→    for (let j = i - k; j < i; j++) {
+   236→   236→      if (arr[j] !== type) { ok = false; break }
+   237→   237→    }
+   238→   238→    if (ok) {
+   239→   239→      count++
+   240→   240→      if (arr[i] === 1) wins++
+   241→   241→    }
+   242→   242→  }
+   243→   243→  return { count, wins }
+   244→   244→}
+   245→   245→
+   246→   246→function alternatingRate(arr: number[]): number {
+   247→   247→  if (arr.length < 2) return 0
+   248→   248→  let alt = 0
+   249→   249→  for (let i = 1; i < arr.length; i++) if (arr[i] !== arr[i - 1]) alt++
+   250→   250→  return (alt / (arr.length - 1)) * 100
+   251→   251→}
+   252→   252→
+   253→   253→function stdev(arr: number[]): number {
+   254→   254→  if (arr.length === 0) return 0
+   255→   255→  const mean = arr.reduce((a, b) => a + b, 0) / arr.length
+   256→   256→  const v = arr.reduce((a, b) => a + (b - mean) ** 2, 0) / arr.length
+   257→   257→  return Math.sqrt(v)
+   258→   258→}
+   259→   259→
+   260→   260→function countPattern(arr: number[], pattern: number[]): number {
+   261→   261→  let c = 0
+   262→   262→  for (let i = 0; i + pattern.length <= arr.length; i++) {
+   263→   263→    let ok = true
+   264→   264→    for (let j = 0; j < pattern.length; j++) {
+   265→   265→      if (arr[i + j] !== pattern[j]) { ok = false; break }
+   266→   266→    }
+   267→   267→    if (ok) c++
+   268→   268→  }
+   269→   269→  return c
+   270→   270→}
+   271→   271→
+   272→   272→// block repeats of given size (non-overlapping)
+   273→   273→function blockRepeats(arr: number[], size: number) {
+   274→   274→  const blocks: number[][] = []
+   275→   275→  for (let i = 0; i + size <= arr.length; i += size) {
+   276→   276→    blocks.push(arr.slice(i, i + size))
+   277→   277→  }
+   278→   278→  if (blocks.length < 2) return { block: '', count: 0, total: blocks.length, pct: 0 }
+   279→   279→  const map = new Map<string, number>()
+   280→   280→  let best: { block: string; count: number } = { block: '', count: 0 }
+   281→   281→  for (const b of blocks) {
+   282→   282→    const key = b.join('')
+   283→   283→    const c = (map.get(key) || 0) + 1
+   284→   284→    map.set(key, c)
+   285→   285→    if (c > best.count) best = { block: key, count: c }
+   286→   286→  }
+   287→   287→  return {
+   288→   288→    block: best.block.split('').map((x) => (x === '1' ? 'W' : 'M')).join(''),
+   289→   289→    count: best.count,
+   290→   290→    total: blocks.length,
+   291→   291→    pct: (best.count / blocks.length) * 100,
+   292→   292→  }
+   293→   293→}
+   294→   294→
+   295→   295→// ---------- main analyze ----------
+   296→   296→export function analyze(raw: string): AnalysisResult {
+   297→   297→  const parsed = parseInput(raw)
+   298→   298→  if (parsed.length < 2) {
+   299→   299→    return {
+   300→   300→      overview: { total: 0, winCount: 0, missCount: 0, winRate: 0, missRate: 0 },
+   301→   301→      current: { currentStreak: 'n/a', last5: [], momentumDelta: 0, momentumLabel: 'n/a', phase: 'n/a', marketState: 'n/a' },
+   302→   302→      streak: { longestWin: 0, longestMiss: 0, avgWin: 0, avgMiss: 0, totalWinRuns: 0, totalMissRuns: 0, missRunDistribution: [], winRunDistribution: [] },
+   303→   303→      transitions: { WW: 0, WM: 0, MW: 0, MM: 0, pWW: 0, pWM: 0, pMW: 0, pMM: 0, persistenceAvg: 0, reversalAvg: 0, bias: 'n/a', edge: 0 },
+   304→   304→      multiTimeframe: { last10: emptyTf('Last 10'), last25: emptyTf('Last 25'), last50: emptyTf('Last 50'), full: emptyTf('Full History'), consensus: 'n/a', consensusCount: '0/4' },
+   305→   305→      patterns: { recovery: [], continuation: [], missContinuation: [], winReversal: [], alternatingFull: 0, alternatingLast25: 0, alternatingLast10: 0, falseRecoveryCount: 0, recentMMcluster: 0, volatilityLast50: 0, blockRepeats: [] },
+   306→   306→      patternScores: { continuation: { frequency: 0, reliability: 0, recency: 0, stability: 0, edge: 0 }, recovery: { frequency: 0, reliability: 0, recency: 0, stability: 0, edge: 0 } },
+   307→   307→      safeWindow: { bestEntry: 'n/a', bestContinuation: 'n/a', bestRecoveryZone: 'n/a', worstEntry: 'n/a', worstTrapZone: 'n/a' },
+   308→   308→      contradiction: { supporting: [], conflicting: ['Insufficient data (need at least 2 results)'], validity: 'INVALID' },
+   309→   309→      risk: { level: 'n/a', dangerZones: [], avoidConditions: [] },
+   310→   310→      action: { action: 'SKIP', confidence: 0, risk: 100, evidence: 0, reasoning: ['Insufficient data to analyze.'], betDirection: null, betEdge: 0, currentWinEdge: 0, currentMissEdge: 0 },
+   311→   311→      rules: [],
+   312→   312→      verdict: { strongestEdge: 'n/a', biggestTrap: 'n/a', currentVerdict: 'NO EDGE DETECTED → SKIP', conditionalArming: ['Provide more data.'] },
+   313→   313→      parsed,
+   314→   314→      rawTail: '',
+   315→   315→      error: 'Need at least 2 results (win/miss) to analyze.',
+   316→   316→    }
+   317→   317→  }
+   318→   318→
+   319→   319→  const n = parsed.length
+   320→   320→  const b = toBits(parsed)
+   321→   321→  const wins = b.reduce((a, x) => a + x, 0)
+   322→   322→  const misses = n - wins
+   323→   323→  const winRateAll = (wins / n) * 100
+   324→   324→  const missRateAll = 100 - winRateAll
+   325→   325→
+   326→   326→  // ---- streaks ----
+   327→   327→  const allRuns = runs(parsed)
+   328→   328→  const winRuns = allRuns.filter((r) => r[0] === 'WIN').map((r) => r[1])
+   329→   329→  const missRuns = allRuns.filter((r) => r[0] === 'MISS').map((r) => r[1])
+   330→   330→  const longestWin = winRuns.length ? Math.max(...winRuns) : 0
+   331→   331→  const longestMiss = missRuns.length ? Math.max(...missRuns) : 0
+   332→   332→  const avgWin = winRuns.length ? winRuns.reduce((a, x) => a + x, 0) / winRuns.length : 0
+   333→   333→  const avgMiss = missRuns.length ? missRuns.reduce((a, x) => a + x, 0) / missRuns.length : 0
+   334→   334→
+   335→   335→  // run distributions
+   336→   336→  const missDistMap = new Map<number, number>()
+   337→   337→  for (const r of missRuns) missDistMap.set(r, (missDistMap.get(r) || 0) + 1)
+   338→   338→  const missRunDistribution = Array.from(missDistMap.entries())
+   339→   339→    .sort((a, c) => a[0] - c[0])
+   340→   340→    .slice(0, 8)
+   341→   341→    .map(([len, count]) => ({ len, count, pct: (count / missRuns.length) * 100 }))
+   342→   342→
+   343→   343→  const winDistMap = new Map<number, number>()
+   344→   344→  for (const r of winRuns) winDistMap.set(r, (winDistMap.get(r) || 0) + 1)
+   345→   345→  const winRunDistribution = Array.from(winDistMap.entries())
+   346→   346→    .sort((a, c) => a[0] - c[0])
+   347→   347→    .slice(0, 8)
+   348→   348→    .map(([len, count]) => ({ len, count, pct: (count / winRuns.length) * 100 }))
+   349→   349→
+   350→   350→  // current streak
+   351→   351→  const lastRun = allRuns[allRuns.length - 1]
+   352→   352→  const curStreak = `${lastRun[1]} ${lastRun[0]}`
+   353→   353→  const last5 = parsed.slice(-5)
+   354→   354→
+   355→   355→  // momentum: last 20, split halves
+   356→   356→  const last20 = b.slice(-20)
+   357→   357→  const h1 = last20.slice(0, 10)
+   358→   358→  const h2 = last20.slice(10)
+   359→   359→  const wrH1 = winRate(h1)
+   360→   360→  const wrH2 = winRate(h2)
+   361→   361→  const momentumDelta = wrH2 - wrH1
+   362→   362→  let momentumLabel = 'Neutral'
+   363→   363→  if (momentumDelta > 8) momentumLabel = 'Rising'
+   364→   364→  else if (momentumDelta < -8) momentumLabel = 'Falling'
+   365→   365→
+   366→   366→  // transitions
+   367→   367→  const tr = transitions(b)
+   368→   368→  const pWW = tr.WW + tr.WM > 0 ? (tr.WW / (tr.WW + tr.WM)) * 100 : 0
+   369→   369→  const pWM = tr.WW + tr.WM > 0 ? (tr.WM / (tr.WW + tr.WM)) * 100 : 0
+   370→   370→  const pMW = tr.MW + tr.MM > 0 ? (tr.MW / (tr.MW + tr.MM)) * 100 : 0
+   371→   371→  const pMM = tr.MW + tr.MM > 0 ? (tr.MM / (tr.MW + tr.MM)) * 100 : 0
+   372→   372→  const persistenceAvg = (pWW + pMM) / 2
+   373→   373→  const reversalAvg = (pWM + pMW) / 2
+   374→   374→  const bias = persistenceAvg > reversalAvg ? 'PERSISTENCE (trend-following)' : 'REVERSAL (mean-reverting)'
+   375→   375→  const transEdge = pWW - pMW
+   376→   376→
+   377→   377→  // multi-timeframe
+   378→   378→  const last10 = b.slice(-10)
+   379→   379→  const last25 = b.slice(-25)
+   380→   380→  const last50 = b.slice(-50)
+   381→   381→  const sig = (wr: number): 'BULLISH' | 'BEARISH' | 'NEUTRAL' =>
+   382→   382→    wr > 55 ? 'BULLISH' : wr < 45 ? 'BEARISH' : 'NEUTRAL'
+   383→   383→  const tf10: TimeframeSignal = { label: 'Last 10', winRate: winRate(last10), wins: last10.reduce((a, x) => a + x, 0), losses: last10.length - last10.reduce((a, x) => a + x, 0), signal: sig(winRate(last10)) }
+   384→   384→  const tf25: TimeframeSignal = { label: 'Last 25', winRate: winRate(last25), wins: last25.reduce((a, x) => a + x, 0), losses: last25.length - last25.reduce((a, x) => a + x, 0), signal: sig(winRate(last25)) }
+   385→   385→  const tf50: TimeframeSignal = { label: 'Last 50', winRate: winRate(last50), wins: last50.reduce((a, x) => a + x, 0), losses: last50.length - last50.reduce((a, x) => a + x, 0), signal: sig(winRate(last50)) }
+   386→   386→  const tfFull: TimeframeSignal = { label: 'Full History', winRate: winRateAll, wins, losses: misses, signal: sig(winRateAll) }
+   387→   387→  const sigs = [tf10.signal, tf25.signal, tf50.signal, tfFull.signal]
+   388→   388→  const sigCounts: Record<string, number> = {}
+   389→   389→  for (const s of sigs) sigCounts[s] = (sigCounts[s] || 0) + 1
+   390→   390→  let consensus = 'NEUTRAL'
+   391→   391→  let maxC = 0
+   392→   392→  for (const [k, v] of Object.entries(sigCounts)) {
+   393→   393→    if (v > maxC) { maxC = v; consensus = k }
+   394→   394→  }
+   395→   395→  const consensusCount = `${maxC}/4`
+   396→   396→
+   397→   397→  // recovery
+   398→   398→  const recovery: RecoveryRow[] = []
+   399→   399→  for (let k = 1; k <= 8; k++) {
+   400→   400→    const { count, wins: w } = afterK(b, k, 0)
+   401→   401→    if (count > 0) {
+   402→   402→      const wr = (w / count) * 100
+   403→   403→      recovery.push({ k, count, wins: w, winRate: wr, edge: wr - winRateAll, trap: wr < winRateAll })
+   404→   404→    }
+   405→   405→  }
+   406→   406→
+   407→   407→  // continuation (WIN after wins)
+   408→   408→  const continuation: ContinuationRow[] = []
+   409→   409→  for (let k = 1; k <= 8; k++) {
+   410→   410→    const { count, wins: w } = afterK(b, k, 1)
+   411→   411→    if (count > 0) {
+   412→   412→      const wr = (w / count) * 100
+   413→   413→      continuation.push({ k, count, wins: w, winRate: wr, edge: wr - winRateAll })
+   414→   414→    }
+   415→   415→  }
+   416→   416→
+   417→   417→  // MISS continuation (MISS after misses) — edge vs baseline miss rate
+   418→   418→  const missContinuation: MissRow[] = []
+   419→   419→  for (let k = 1; k <= 8; k++) {
+   420→   420→    const { count, wins: w } = afterK(b, k, 0)
+   421→   421→    if (count > 0) {
+   422→   422→      const m = count - w
+   423→   423→      const mr = (m / count) * 100
+   424→   424→      missContinuation.push({ k, count, misses: m, missRate: mr, edge: mr - missRateAll })
+   425→   425→    }
+   426→   426→  }
+   427→   427→
+   428→   428→  // WIN reversal (MISS after wins) — edge vs baseline miss rate
+   429→   429→  const winReversal: MissRow[] = []
+   430→   430→  for (let k = 1; k <= 8; k++) {
+   431→   431→    const { count, wins: w } = afterK(b, k, 1)
+   432→   432→    if (count > 0) {
+   433→   433→      const m = count - w
+   434→   434→      const mr = (m / count) * 100
+   435→   435→      winReversal.push({ k, count, misses: m, missRate: mr, edge: mr - missRateAll })
+   436→   436→    }
+   437→   437→  }
+   438→   438→
+   439→   439→  // alternating
+   440→   440→  const alternatingFull = alternatingRate(b)
+   441→   441→  const alternatingLast25 = alternatingRate(last25)
+   442→   442→  const alternatingLast10 = alternatingRate(last10)
+   443→   443→
+   444→   444→  // false recovery: 0,1,0
+   445→   445→  const falseRecoveryCount = countPattern(b, [0, 1, 0])
+   446→   446→
+   447→   447→  // recent MM cluster (last 50 transitions)
+   448→   448→  const tr50 = transitions(last50)
+   449→   449→  const recentMMcluster = tr50.MM
+   450→   450→
+   451→   451→  // volatility: run-length stdev last 50
+   452→   452→  const runs50 = runs(parsed.slice(-50))
+   453→   453→  const vol50 = stdev(runs50.map((r) => r[1]))
+   454→   454→
+   455→   455→  // block repeats
+   456→   456→  const blockRepeatsArr = [2, 3, 4, 5, 6].map((s) => ({ size: s, ...blockRepeats(b, s) }))
+   457→   457→
+   458→   458→  // ----- pattern scores (heuristic 0-10) -----
+   459→   459→  // continuation
+   460→   460→  const contStrong = continuation.find((c) => c.k === 3)
+   461→   461→  const contStrongEdge = contStrong ? contStrong.edge : 0
+   462→   462→  const contFreq = continuation.length > 0 ? Math.min(10, 6 + continuation.length) : 4
+   463→   463→  const contReliability = continuation.filter((c) => c.edge > 0).length >= 3 ? 8 : 5
+   464→   464→  const contRecency = pWW > 55 ? 8 : pWW > 50 ? 6 : 4
+   465→   465→  const contStability = contStrongEdge > 2 ? 8 : contStrongEdge > 0 ? 6 : 4
+   466→   466→  const contEdgeScore = Math.max(0, Math.min(10, contStrongEdge * 1.5 + 4))
+   467→   467→
+   468→   468→  // recovery
+   469→   469→  const recStrong = recovery.reduce((acc, r) => (r.edge < acc.edge ? r : acc), recovery[0] || { edge: 0 })
+   470→   470→  const recFreq = recovery.length > 0 ? 9 : 4
+   471→   471→  const recReliability = recovery.filter((r) => r.edge < 0).length >= 3 ? 9 : 5
+   472→   472→  const recRecency = recentMMcluster > 12 ? 7 : 5
+   473→   473→  const recStability = recovery.filter((r) => r.edge < 0).length >= 4 ? 9 : 6
+   474→   474→  const recEdgeScore = Math.max(-10, Math.min(0, recStrong ? recStrong.edge : 0))
+   475→   475→
+   476→   476→  // safe window
+   477→   477→  const bestCont = continuation.length ? continuation.reduce((acc, c) => (c.edge > acc.edge ? c : acc), continuation[0]) : null
+   478→   478→  const worstRec = recovery.length ? recovery.reduce((acc, r) => (r.edge < acc.edge ? r : acc), recovery[0]) : null
+   479→   479→  const contAt5 = continuation.find((c) => c.k === 5) || null
+   480→   480→  const safeWindow: SafeWindow = {
+   481→   481→    bestEntry: bestCont && bestCont.k >= 3 ? `After ${bestCont.k}+ consecutive WINS (edge +${bestCont.edge.toFixed(1)} pts)` : 'After 3+ consecutive wins (if data supports)',
+   482→   482→    bestContinuation: contAt5 ? `Streak of 5+ wins (edge +${contAt5.edge.toFixed(1)} pts)` : 'Streak of 5+ wins (peak edge)',
+   483→   483→    bestRecoveryZone: recovery.length === 0 ? 'Insufficient recovery data.' : recovery.every((r) => r.edge < 0) ? 'None — recovery bets carry negative edge in this dataset. SKIP recovery plays.' : `After ${recovery.reduce((acc, r) => (r.edge > acc.edge ? r : acc), recovery[0]).k} miss`,
+   484→   484→    worstEntry: worstRec ? `After ${worstRec.k} consecutive MISSES (${worstRec.winRate.toFixed(1)}%, edge ${worstRec.edge.toFixed(1)} pts)` : 'n/a',
+   485→   485→    worstTrapZone: 'Recovery after long miss streak (gambler\'s fallacy)',
+   486→   486→  }
+   487→   487→
+   488→   488→  // contradiction check
+   489→   489→  const supporting: string[] = []
+   490→   490→  const conflicting: string[] = []
+   491→   491→  if (contStrong && contStrong.edge > 2) supporting.push(`Win-streak continuation edge is real: +${contStrong.edge.toFixed(1)} pts at k=3, monotonic across k.`)
+   492→   492→  if (pWW > 53) supporting.push(`Recent persistence confirmed: P(W|W)=${pWW.toFixed(1)}% in full history.`)
+   493→   493→  if (recStrong && recStrong.edge < 0) supporting.push(`Recovery-fallacy trap confirmed: negative edge (${recStrong.edge.toFixed(1)} pts) across miss-streak lengths.`)
+   494→   494→  const recentWR = winRate(last25)
+   495→   495→  if (recentWR < winRateAll - 3) conflicting.push(`Recent 25-spin WR (${recentWR.toFixed(1)}%) is below full-history baseline (${winRateAll.toFixed(1)}%) — long-term edge has cooled.`)
+   496→   496→  if (recentMMcluster > 12) conflicting.push(`Miss-clustering in last 50 (MM=${recentMMcluster}) — miss-streak extension risk elevated.`)
+   497→   497→  if (lastRun[0] === 'WIN' && lastRun[1] < 3) conflicting.push(`Current streak is only ${lastRun[1]} WIN — strong edge zone (k≥3) is NOT active.`)
+   498→   498→  let validity = 'VALID'
+   499→   499→  if (n < 50) validity = 'WEAK (small sample)'
+   500→   500→  else if (conflicting.length > supporting.length) validity = 'VALID BUT NOT CURRENTLY ARMED'
+   501→   501→
+   502→   502→  // risk assessment
+   503→   503→  let riskLevel = 'LOW'
+   504→   504→  if (recentMMcluster > 12 || recentWR < winRateAll - 3) riskLevel = 'MODERATE'
+   505→   505→  if (recentMMcluster > 15 && recentWR < 45) riskLevel = 'HIGH'
+   506→   506→  const dangerZones: string[] = []
+   507→   507→  if (recStrong && recStrong.edge < 0) dangerZones.push(`Recovery bets after ${recStrong.k}+ misses (negative edge ${recStrong.edge.toFixed(1)} pts).`)
+   508→   508→  if (recentMMcluster > 12) dangerZones.push(`Current miss-clustering phase (MM=${recentMMcluster}/50) — miss streaks may extend.`)
+   509→   509→  if (recentWR < winRateAll - 3) dangerZones.push(`Recent WR below baseline — bullish edge temporarily suspended.`)
+   510→   510→  const avoidConditions: string[] = [
+   511→   511→    'Do NOT bet "recovery" after miss streaks (negative edge).',
+   512→   512→    'Do NOT bet continuation on streak < 3 (edge within noise).',
+   513→   513→    'Do NOT chase single-occurrence mirror patterns as "signals".',
+   514→   514→  ]
+   515→   515→
+   516→   516→  // =================== SMART ACTION ENGINE ===================
+   517→   517→  // Determine which side (WIN or MISS) has the stronger edge at the current streak.
+   518→   518→  // Both directions are evaluated — the system recommends BET WIN or BET MISS.
+   519→   519→
+   520→   520→  // Regime is "cooled" only if recent WR is significantly below baseline (5+ pts) or below 45%
+   521→   521→  const isCooled = recentWR < winRateAll - 5 || recentWR < 45
+   522→   522→  const curStreakType = lastRun[0] // 'WIN' or 'MISS'
+   523→   523→  const curStreakLen = lastRun[1]
+   524→   524→
+   525→   525→  // WIN-side edge at current streak:
+   526→   526→  //   - If current streak is WIN: edge = continuation edge (bet WIN continues)
+   527→   527→  //   - If current streak is MISS: edge = recovery edge (bet WIN breaks the miss streak)
+   528→   528→  // Fallback: if exact k not computed (streak too long), use the largest available k ≤ streak length.
+   529→   529→  // Sample-size filter: require at least MIN_SAMPLE occurrences at that k, else edge is unreliable.
+   530→   530→  const MIN_SAMPLE = 5
+   531→   531→  let currentWinEdge = 0
+   532→   532→  let winEdgeLabel = ''
+   533→   533→  let winEdgeSample = 0
+   534→   534→  const findBestK = <T extends { k: number; count: number }>(arr: T[], target: number): T | null => {
+   535→   535→    let best: T | null = null
+   536→   536→    for (const row of arr) {
+   537→   537→      if (row.k <= target && row.count >= MIN_SAMPLE && (!best || row.k > best.k)) best = row
+   538→   538→    }
+   539→   539→    return best
+   540→   540→  }
+   541→   541→  if (curStreakType === 'WIN') {
+   542→   542→    const c = findBestK(continuation, curStreakLen)
+   543→   543→    if (c) { currentWinEdge = c.edge; winEdgeSample = c.count; winEdgeLabel = `WIN continuation (streak=${curStreakLen} wins, edge at k=${c.k}, n=${c.count})` }
+   544→   544→  } else {
+   545→   545→    const r = findBestK(recovery, curStreakLen)
+   546→   546→    if (r) { currentWinEdge = r.edge; winEdgeSample = r.count; winEdgeLabel = `WIN recovery (streak=${curStreakLen} misses, edge at k=${r.k}, n=${r.count})` }
+   547→   547→  }
+   548→   548→
+   549→   549→  // MISS-side edge at current streak:
+   550→   550→  //   - If current streak is MISS: edge = miss-continuation edge (bet MISS continues)
+   551→   551→  //   - If current streak is WIN: edge = win-reversal edge (bet MISS breaks the win streak)
+   552→   552→  let currentMissEdge = 0
+   553→   553→  let missEdgeLabel = ''
+   554→   554→  let missEdgeSample = 0
+   555→   555→  if (curStreakType === 'MISS') {
+   556→   556→    const m = findBestK(missContinuation, curStreakLen)
+   557→   557→    if (m) { currentMissEdge = m.edge; missEdgeSample = m.count; missEdgeLabel = `MISS continuation (streak=${curStreakLen} misses, edge at k=${m.k}, n=${m.count})` }
+   558→   558→  } else {
+   559→   559→    const w = findBestK(winReversal, curStreakLen)
+   560→   560→    if (w) { currentMissEdge = w.edge; missEdgeSample = w.count; missEdgeLabel = `MISS reversal (streak=${curStreakLen} wins, edge at k=${w.k}, n=${w.count})` }
+   561→   561→  }
+   562→   562→
+   563→   563→  // Decision thresholds
+   564→   564→  const BET_THRESHOLD = 3.0   // min edge (pts) to trigger a BET
+   565→   565→  const WEAK_THRESHOLD = 0.5  // below this = noise → SKIP
+   566→   566→
+   567→   567→  let action: 'BET WIN' | 'BET MISS' | 'WAIT' | 'SKIP' = 'WAIT'
+   568→   568→  let betDirection: 'WIN' | 'MISS' | null = null
+   569→   569→  let betEdge = 0
+   570→   570→  let confidence = 40
+   571→   571→  let riskScore = 50
+   572→   572→  let evidenceScore = 40
+   573→   573→  const reasoning: string[] = []
+   574→   574→
+   575→   575→  // Regime check: if cooled, require slightly higher threshold
+   576→   576→  const regimePenalty = isCooled ? 1.0 : 0 // extra pts required when cooled
+   577→   577→
+   578→   578→  const winArmed = currentWinEdge >= BET_THRESHOLD + regimePenalty
+   579→   579→  const missArmed = currentMissEdge >= BET_THRESHOLD + regimePenalty
+   580→   580→
+   581→   581→  if (winArmed && (!missArmed || currentWinEdge >= currentMissEdge)) {
+   582→   582→    // BET WIN
+   583→   583→    action = 'BET WIN'
+   584→   584→    betDirection = 'WIN'
+   585→   585→    betEdge = currentWinEdge
+   586→   586→    confidence = Math.min(80, 48 + currentWinEdge * 3)
+   587→   587→    riskScore = Math.max(25, 45 - currentWinEdge * 2)
+   588→   588→    evidenceScore = Math.min(80, 55 + currentWinEdge * 3)
+   589→   589→    reasoning.push(`🎯 BET WIN — ${winEdgeLabel}: edge +${currentWinEdge.toFixed(1)} pts vs ${winRateAll.toFixed(1)}% baseline.`)
+   590→   590→    if (curStreakType === 'WIN') {
+   591→   591→      reasoning.push(`Win-streak continuation is armed (streak=${curStreakLen}). Historical P(WIN | ${curStreakLen} wins) is elevated.`)
+   592→   592→    } else {
+   593→   593→      reasoning.push(`Recovery bet armed (streak=${curStreakLen} misses). Historical P(WIN | ${curStreakLen} misses) is elevated above baseline.`)
+   594→   594→    }
+   595→   595→    if (isCooled) reasoning.push(`⚠ Regime is cooled but WIN edge is strong enough to override.`)
+   596→   596→  } else if (missArmed && (!winArmed || currentMissEdge > currentWinEdge)) {
+   597→   597→    // BET MISS
+   598→   598→    action = 'BET MISS'
+   599→   599→    betDirection = 'MISS'
+   600→   600→    betEdge = currentMissEdge
+   601→   601→    confidence = Math.min(80, 48 + currentMissEdge * 3)
+   602→   602→    riskScore = Math.max(25, 45 - currentMissEdge * 2)
+   603→   603→    evidenceScore = Math.min(80, 55 + currentMissEdge * 3)
+   604→   604→    reasoning.push(`🎯 BET MISS — ${missEdgeLabel}: edge +${currentMissEdge.toFixed(1)} pts vs ${missRateAll.toFixed(1)}% baseline.`)
+   605→   605→    if (curStreakType === 'MISS') {
+   606→   606→      reasoning.push(`Miss-streak continuation is armed (streak=${curStreakLen} misses). Misses cluster in this dataset — P(MISS | ${curStreakLen} misses) is elevated.`)
+   607→   607→    } else {
+   608→   608→      reasoning.push(`Win-streak reversal is armed (streak=${curStreakLen} wins). Historical P(MISS | ${curStreakLen} wins) is elevated — the streak is due to break.`)
+   609→   609→    }
+   610→   610→    if (isCooled) reasoning.push(`⚠ Regime is cooled but MISS edge is strong enough to override.`)
+   611→   611→  } else if (currentWinEdge > WEAK_THRESHOLD || currentMissEdge > WEAK_THRESHOLD) {
+   612→   612→    // Weak edge — WAIT
+   613→   613→    action = 'WAIT'
+   614→   614→    betDirection = null
+   615→   615→    betEdge = Math.max(currentWinEdge, currentMissEdge)
+   616→   616→    confidence = 42
+   617→   617→    riskScore = 55
+   618→   618→    evidenceScore = 45
+   619→   619→    const stronger = currentWinEdge >= currentMissEdge ? 'WIN' : 'MISS'
+   620→   620→    const strongerEdge = Math.max(currentWinEdge, currentMissEdge)
+   621→   621→    reasoning.push(`Edge exists but is below BET threshold. Best edge: ${stronger} +${strongerEdge.toFixed(1)} pts (need +${(BET_THRESHOLD + regimePenalty).toFixed(1)} pts to arm).`)
+   622→   622→    if (stronger === 'WIN' && curStreakType === 'WIN') {
+   623→   623→      const need = 3 - curStreakLen
+   624→   624→      if (need > 0) reasoning.push(`WAIT for ${need} more WIN${need > 1 ? 's' : ''} to extend streak to 3+ (WIN continuation edge grows with streak length).`)
+   625→   625→    } else if (stronger === 'MISS' && curStreakType === 'MISS') {
+   626→   626→      const need = 3 - curStreakLen
+   627→   627→      if (need > 0) reasoning.push(`WAIT for ${need} more MISS${need > 1 ? 'es' : ''} to extend streak to 3+ (MISS continuation edge grows with miss-streak length).`)
+   628→   628→    } else {
+   629→   629→      reasoning.push(`WAIT one more spin to see which edge strengthens.`)
+   630→   630→    }
+   631→   631→  } else {
+   632→   632→    // No edge — SKIP
+   633→   633→    action = 'SKIP'
+   634→   634→    betDirection = null
+   635→   635→    betEdge = 0
+   636→   636→    confidence = 25
+   637→   637→    riskScore = 75
+   638→   638→    evidenceScore = 20
+   639→   639→    if (winEdgeSample < MIN_SAMPLE && missEdgeSample < MIN_SAMPLE && curStreakLen > 0) {
+   640→   640→      reasoning.push(`Insufficient sample size at current streak (need ≥${MIN_SAMPLE} historical occurrences at k=${curStreakLen}; have WIN n=${winEdgeSample}, MISS n=${missEdgeSample}).`)
+   641→   641→      reasoning.push(`Edge estimates on small samples are unreliable. Keep logging spins to build the pattern database.`)
+   642→   642→    } else {
+   643→   643→      reasoning.push(`No edge detected at current state (WIN edge ${currentWinEdge >= 0 ? '+' : ''}${currentWinEdge.toFixed(1)} pts, MISS edge ${currentMissEdge >= 0 ? '+' : ''}${currentMissEdge.toFixed(1)} pts).`)
+   644→   644→      reasoning.push(`Both sides are within statistical noise. Betting now is a coin-flip with house edge.`)
+   645→   645→    }
+   646→   646→    reasoning.push(`SKIP this round. Wait for a streak ≥ 3 to form on either side.`)
+   647→   647→  }
+   648→   648→
+   649→   649→  // adaptive rules (upgraded for both directions)
+   650→   650→  const rules: AdaptiveRule[] = [
+   651→   651→    { title: 'Rule 1 — WIN Continuation Trigger', body: 'BET WIN when current win-streak ≥ 3 AND continuation edge > +3 pts. Edge grows with streak length (max at 5+ wins). Below 3 wins, edge is noise.' },
+   652→   652→    { title: 'Rule 2 — MISS Continuation Trigger', body: 'BET MISS when current miss-streak ≥ 3 AND miss-continuation edge > +3 pts. In datasets where misses cluster, this is the mirror of Rule 1 — miss streaks extend further than random predicts.' },
+   653→   653→    { title: 'Rule 3 — Recovery & Reversal Prohibition', body: 'Do NOT bet WIN-recovery after misses if recovery edge is negative. Do NOT bet MISS-reversal after wins if reversal edge is negative. Only bet the side with a positive historical edge.' },
+   654→   654→    { title: 'Rule 4 — Regime Filter', body: `If last-25 WR drops below baseline by 3+ pts, require +${regimePenalty.toFixed(1)} extra pts of edge before any BET. Currently ${isCooled ? 'ACTIVE (cooled regime)' : 'inactive (regime OK)'}.` },
+   655→   655→    { title: 'Rule 5 — Exit on Streak Break', body: 'If a BET is placed and the next result goes against you, exit immediately. No martingale, no double-down. Re-evaluate from the new streak state.' },
+   656→   656→  ]
+   657→   657→
+   658→   658→  // final verdict (upgraded)
+   659→   659→  // Find the globally strongest edge across all k values for both directions
+   660→   660→  const bestWinCont = continuation.length ? continuation.reduce((acc, c) => c.edge > acc.edge ? c : acc, continuation[0]) : null
+   661→   661→  const bestMissCont = missContinuation.length ? missContinuation.reduce((acc, m) => m.edge > acc.edge ? m : acc, missContinuation[0]) : null
+   662→   662→  const cont3 = continuation.find((c) => c.k === 3)
+   663→   663→  const cont5 = continuation.find((c) => c.k === 5)
+   664→   664→  const missCont3 = missContinuation.find((m) => m.k === 3)
+   665→   665→  const missCont5 = missContinuation.find((m) => m.k === 5)
+   666→   666→
+   667→   667→  let strongestEdge = 'No strong edge detected in this dataset.'
+   668→   668→  if (bestWinCont && bestWinCont.edge > 2 && (!bestMissCont || bestWinCont.edge >= bestMissCont.edge)) {
+   669→   669→    strongestEdge = `WIN-streak continuation at k≥3 — edge from +${cont3?.edge.toFixed(1) || '0'} pts (3 wins) to +${cont5?.edge.toFixed(1) || '0'} pts (5+ wins) above the ${winRateAll.toFixed(1)}% baseline.`
+   670→   670→  } else if (bestMissCont && bestMissCont.edge > 2) {
+   671→   671→    strongestEdge = `MISS-streak continuation at k≥3 — edge from +${missCont3?.edge.toFixed(1) || '0'} pts (3 misses) to +${missCont5?.edge.toFixed(1) || '0'} pts (5+ misses) above the ${missRateAll.toFixed(1)}% miss baseline. Misses cluster in this dataset.`
+   672→   672→  } else if (bestWinCont && bestWinCont.edge > 0) {
+   673→   673→    strongestEdge = `Mild WIN-continuation edge (best +${bestWinCont.edge.toFixed(1)} pts at ${bestWinCont.k} wins). Needs larger sample to confirm.`
+   674→   674→  }
+   675→   675→
+   676→   676→  const biggestTrap = recStrong && recStrong.edge < 0
+   677→   677→    ? `Betting WIN-recovery after miss streaks — negative edge (${recStrong.edge.toFixed(1)} pts at ${recStrong.k} misses). The inverse (BET MISS continuation) is where the real edge lives.`
+   678→   678→    : 'No clear trap detected (insufficient data).'
+   679→   679→
+   680→   680→  const currentVerdict = action === 'BET WIN'
+   681→   681→    ? `BET WIN — strong WIN-side edge armed (${winEdgeLabel}, +${currentWinEdge.toFixed(1)} pts). Place your bet expecting a WIN.`
+   682→   682→    : action === 'BET MISS'
+   683→   683→      ? `BET MISS — strong MISS-side edge armed (${missEdgeLabel}, +${currentMissEdge.toFixed(1)} pts). Misses are clustering — expect a MISS.`
+   684→   684→      : action === 'WAIT'
+   685→   685→        ? `WAIT — an edge is forming but is below the BET threshold. Do not bet yet.`
+   686→   686→        : `SKIP — no edge on either side. Both WIN and MISS bets are coin-flips here. Wait for a streak ≥ 3.`
+   687→   687→
+   688→   688→  const conditionalArming: string[] = []
+   689→   689→  if (curStreakType === 'WIN' && curStreakLen < 3) {
+   690→   690→    const need = 3 - curStreakLen
+   691→   691→    conditionalArming.push(`BET WIN if ${need} more WIN${need > 1 ? 's' : ''} extend the streak to 3+ (continuation edge activates).`)
+   692→   692→    conditionalArming.push(`BET MISS only if win-reversal edge exceeds +3 pts (rare — usually noise on short streaks).`)
+   693→   693→  } else if (curStreakType === 'MISS' && curStreakLen < 3) {
+   694→   694→    const need = 3 - curStreakLen
+   695→   695→    conditionalArming.push(`BET MISS if ${need} more MISS${need > 1 ? 'es' : ''} extend the streak to 3+ (miss-continuation edge activates).`)
+   696→   696→    conditionalArming.push(`BET WIN only if recovery edge exceeds +3 pts (rare — usually negative in clustering datasets).`)
+   697→   697→  } else if (curStreakType === 'WIN' && curStreakLen >= 3) {
+   698→   698→    conditionalArming.push(`BET WIN while the win-streak continues (edge grows with length).`)
+   699→   699→    conditionalArming.push(`If next result is MISS, re-evaluate — a new miss-streak may begin (potential BET MISS later).`)
+   700→   700→  } else if (curStreakType === 'MISS' && curStreakLen >= 3) {
+   701→   701→    conditionalArming.push(`BET MISS while the miss-streak continues (edge grows with length in clustering datasets).`)
+   702→   702→    conditionalArming.push(`If next result is WIN, re-evaluate — a new win-streak may begin (potential BET WIN later).`)
+   703→   703→  }
+   704→   704→
+   705→   705→  // raw tail
+   706→   706→  const rawTail = last50.map((x) => (x === 1 ? 'W' : 'M')).join('')
+   707→   707→
+   708→   708→  // phase & market state
+   709→   709→  let phase = 'Stable'
+   710→   710→  if (vol50 > 1.5) phase = 'Volatile'
+   711→   711→  else if (vol50 > 1.0) phase = 'Semi-Stable'
+   712→   712→  if (recentMMcluster > 12 && winRate(last25) < 50) phase = 'Miss-Clustering / Semi-Volatile'
+   713→   713→  let marketState = 'Neutral'
+   714→   714→  if (persistenceAvg > 52) marketState = 'Persistence-Dominant (trend)'
+   715→   715→  else if (reversalAvg > 52) marketState = 'Reversal-Dominant (mean-revert)'
+   716→   716→  if (recentMMcluster > 15) marketState += ' · Miss-Cluster Risk'
+   717→   717→
+   718→   718→  return {
+   719→   719→    overview: { total: n, winCount: wins, missCount: misses, winRate: winRateAll, missRate: missRateAll },
+   720→   720→    current: { currentStreak: curStreak, last5, momentumDelta, momentumLabel, phase, marketState },
+   721→   721→    streak: { longestWin, longestMiss, avgWin, avgMiss, totalWinRuns: winRuns.length, totalMissRuns: missRuns.length, missRunDistribution, winRunDistribution },
+   722→   722→    transitions: { ...tr, pWW, pWM, pMW, pMM, persistenceAvg, reversalAvg, bias, edge: transEdge },
+   723→   723→    multiTimeframe: { last10: tf10, last25: tf25, last50: tf50, full: tfFull, consensus, consensusCount },
+   724→   724→    patterns: { recovery, continuation, missContinuation, winReversal, alternatingFull, alternatingLast25, alternatingLast10, falseRecoveryCount, recentMMcluster, volatilityLast50: vol50, blockRepeats: blockRepeatsArr },
+   725→   725→    patternScores: {
+   726→   726→      continuation: { frequency: contFreq, reliability: contReliability, recency: contRecency, stability: contStability, edge: contEdgeScore },
+   727→   727→      recovery: { frequency: recFreq, reliability: recReliability, recency: recRecency, stability: recStability, edge: recEdgeScore },
+   728→   728→    },
+   729→   729→    safeWindow,
+   730→   730→    contradiction: { supporting, conflicting, validity },
+   731→   731→    risk: { level: riskLevel, dangerZones, avoidConditions },
+   732→   732→    action: { action, confidence, risk: riskScore, evidence: evidenceScore, reasoning, betDirection, betEdge, currentWinEdge, currentMissEdge },
+   733→   733→    rules,
+   734→   734→    verdict: { strongestEdge, biggestTrap, currentVerdict, conditionalArming },
+   735→   735→    parsed,
+   736→   736→    rawTail,
+   737→   737→  }
+   738→   738→}
+   739→   739→
+   740→   740→function emptyTf(label: string): TimeframeSignal {
+   741→   741→  return { label, winRate: 0, wins: 0, losses: 0, signal: 'NEUTRAL' }
+   742→   742→}
+   743→
+   744→[showing lines 1-742 of 743; use offset=743 with limit to continue reading]

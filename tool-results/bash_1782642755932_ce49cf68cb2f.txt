@@ -1,0 +1,1026 @@
+     1→import { NextRequest, NextResponse } from 'next/server';
+     2→import { RouletteEngine, getBetAction, type HistoryEntry } from '@/lib/roulette/engine';
+     3→import { getColor, getBettableColor, type Color, type SpinColor } from '@/lib/roulette/types';
+     4→import * as dbService from '@/lib/roulette/db-service';
+     5→import { setFinalPrediction, type FinalPredictionRecord } from '@/lib/final-prediction-store';
+     6→import { xgboostEngine } from '@/lib/xgboost-engine';
+     7→import { finalPredictionEngine } from '@/lib/engines/final-prediction-engine';
+     8→import { initializeEngines } from '@/lib/engines/init';
+     9→import { engineRegistry } from '@/lib/engines/engine-registry';
+    10→import { predictionAudit } from '@/lib/engines/audit/prediction-audit-service';
+    11→import { engineEvaluation } from '@/lib/engines/evaluation/engine-evaluation-service';
+    12→import { errorAnalyzer } from '@/lib/engines/evaluation/error-analyzer';
+    13→import { confidenceCalibrator } from '@/lib/engines/evaluation/confidence-calibrator';
+    14→import { explainableAI } from '@/lib/engines/explainable/explainable-ai';
+    15→import { championChallenger } from '@/lib/engines/champion/champion-challenger';
+    16→
+    17→// =============================================================================
+    18→// RED / BLACK Prediction API
+    19→// =============================================================================
+    20→// No XGBoost. No excludeNumbers. Pure color prediction.
+    21→// =============================================================================
+    22→
+    23→let sharedEngine: RouletteEngine | null = null;
+    24→let sharedEngineLoaded = false;
+    25→let sharedEngineSpinCount = 0;
+    26→let sharedEngineSessionId: string | null = null;
+    27→let engineInitPromise: Promise<RouletteEngine> | null = null;
+    28→
+    29→const memorySettings = new Map<string, string>();
+    30→
+    31→async function getOrCreateEngine(sessionId: string): Promise<RouletteEngine> {
+    32→  if (sharedEngine && sharedEngineLoaded && sharedEngineSessionId === sessionId) {
+    33→    return sharedEngine;
+    34→  }
+    35→  if (sharedEngineSessionId !== sessionId) {
+    36→    sharedEngine = null;
+    37→    sharedEngineSessionId = null;
+    38→    sharedEngineLoaded = false;
+    39→    sharedEngineSpinCount = 0;
+    40→    engineInitPromise = null;
+    41→  }
+    42→  if (engineInitPromise) return engineInitPromise;
+    43→
+    44→  console.log(`[RouletteAPI] building engine for session ${sessionId}`);
+    45→  engineInitPromise = (async () => {
+    46→    const engine = new RouletteEngine();
+    47→    try {
+    48→      const savedState = await dbService.loadEngineState();
+    49→      if (savedState && savedState.state && savedState.sessionId === sessionId) {
+    50→        engine.deserialize(savedState.state);
+    51→        sharedEngineSpinCount = savedState.spinCount || engine.getStats().totalSpins;
+    52→        console.log(`[RouletteAPI] Restored engine (${sharedEngineSpinCount} spins) for session ${sessionId}`);
+    53→        // Replay any NEW spins (across ALL sessions) since the last save
+    54→        const allSpins = await dbService.getAllSpins().catch(() => []);
+    55→        const chronological = [...allSpins].reverse();
+    56→        if (chronological.length > sharedEngineSpinCount) {
+    57→          for (let i = sharedEngineSpinCount; i < chronological.length; i++) {
+    58→            engine.addSpin(chronological[i].number);
+    59→          }
+    60→          sharedEngineSpinCount = chronological.length;
+    61→        }
+    62→        sharedEngine = engine; sharedEngineLoaded = true; sharedEngineSessionId = sessionId;
+    63→        return engine;
+    64→      }
+    65→    } catch (e) { console.error('[RouletteAPI] loadEngineState failed:', e); }
+    66→
+    67→    // Replay ALL spins across ALL sessions (chronological) — this gives the
+    68→    // engine + Survivor X self-learning from every spin ever entered, so the
+    69→    // AI Combined + Survivor X systems improve over time across sessions.
+    70→    try {
+    71→      const allSpins = await dbService.getAllSpins().catch(() => []);
+    72→      if (allSpins.length > 0) {
+    73→        // getAllSpins returns desc order — reverse to chronological
+    74→        const chronological = [...allSpins].reverse();
+    75→        for (const spin of chronological) engine.addSpin(spin.number);
+    76→        sharedEngineSpinCount = chronological.length;
+    77→        console.log(`[RouletteAPI] Replayed ${chronological.length} spins (ALL sessions, cross-session learning)`);
+    78→      }
+    79→    } catch (e) { console.error('[RouletteAPI] replay failed:', e); }
+    80→
+    81→    // Initialize the ensemble engines with the shared RouletteEngine
+    82→    initializeEngines(engine);
+    83→
+    84→    sharedEngine = engine; sharedEngineLoaded = true; sharedEngineSessionId = sessionId;
+    85→    return engine;
+    86→  })();
+    87→  return engineInitPromise;
+    88→}
+    89→
+    90→function resetEngineCache() {
+    91→  sharedEngine = null; sharedEngineLoaded = false; sharedEngineSpinCount = 0;
+    92→  sharedEngineSessionId = null; engineInitPromise = null;
+    93→}
+    94→
+    95→function computeColorDistribution(engine: RouletteEngine): Record<string, number> {
+    96→  const stats = engine.getStats();
+    97→  return stats.colorDistribution;
+    98→}
+    99→
+   100→/** Map an engine HistoryEntry to the db-service shape (for persistence). */
+   101→function toDbEntry(e: HistoryEntry): dbService.PredictionHistoryEntry {
+   102→  const colorCode = (c: SpinColor): number => c === 'red' ? 1 : c === 'black' ? 2 : 0;
+   103→  return {
+   104→    uniqueId: e.uniqueId,
+   105→    result: e.result,
+   106→    triggerNumber: e.triggerNumber,
+   107→    totalNumber: e.totalNumber,
+   108→    isWin: e.isWin,
+   109→    explanation: e.explanation,
+   110→    system1Result: e.system1Result,
+   111→    system2Result: e.system2Result,
+   112→    system3Result: e.system3Result,
+   113→    combinedResult: e.combinedResult,
+   114→    patternType: e.patternType,
+   115→    system1Win: e.system1Win,
+   116→    system2Win: e.system2Win,
+   117→    system3Win: e.system3Win,
+   118→    combinedWin: e.combinedWin,
+   119→    predictedDozens: [colorCode(e.predictedColor)],
+   120→    actualDozen: colorCode(e.actualColor),
+   121→    confidence: 0.5,
+   122→    source: e.combinedSource,
+   123→    score: e.score,
+   124→    scoreDelta: e.scoreDelta,
+   125→    predictedColor: e.predictedColor,
+   126→    actualColor: e.actualColor,
+   127→    betAction: e.betAction,
+   128→  };
+   129→}
+   130→
+   131→/** Map a db entry back to a HistoryEntry for display. */
+   132→function fromDbEntry(e: dbService.PredictionHistoryEntry): HistoryEntry {
+   133→  const codeToColor = (n: number): SpinColor => n === 1 ? 'red' : n === 2 ? 'black' : 'green';
+   134→  const predictedColor: Color = (e.predictedColor as Color) || (codeToColor(e.actualDozen) === 'red' ? 'black' : 'red');
+   135→  const actualColor: SpinColor = (e.actualColor as SpinColor) || codeToColor(e.actualDozen);
+   136→  return {
+   137→    uniqueId: e.uniqueId,
+   138→    result: e.result,
+   139→    triggerNumber: e.triggerNumber,
+   140→    totalNumber: e.totalNumber,
+   141→    isWin: e.isWin,
+   142→    explanation: e.explanation || '',
+   143→    system1Result: e.system1Result || 'N/A',
+   144→    system2Result: e.system2Result || 'N/A',
+   145→    system3Result: e.system3Result || 'N/A',
+   146→    combinedResult: e.combinedResult || 'wait',
+   147→    patternType: (e.patternType as HistoryEntry['patternType']) || 'wait',
+   148→    system1Win: e.system1Win ?? false,
+   149→    system2Win: e.system2Win ?? false,
+   150→    system3Win: e.system3Win ?? false,
+   151→    combinedWin: e.combinedWin ?? false,
+   152→    combinedSource: e.source || '',
+   153→    predictedColor,
+   154→    actualColor,
+   155→    score: e.score ?? 0,
+   156→    scoreDelta: e.scoreDelta ?? (e.isWin ? 1 : -1),
+   157→    betAction: (e.betAction as HistoryEntry['betAction']) ?? 'WAIT',
+   158→  };
+   159→}
+   160→
+   161→/** Background processing: save spin, save history entry, save engine state. */
+   162→async function performBackgroundSpinProcessing(
+   163→  engine: RouletteEngine, number: number, sid: string, lastHistoryEntryId: number | null,
+   164→) {
+   165→  try {
+   166→    await dbService.saveSpin(number, 0, sid);
+   167→  } catch { /* non-critical */ }
+   168→
+   169→  // Save the latest history entry to DB
+   170→  if (lastHistoryEntryId !== null) {
+   171→    try {
+   172→      const history = engine.getHistory();
+   173→      const entry = history.find(h => h.uniqueId === lastHistoryEntryId);
+   174→      if (entry) {
+   175→        await dbService.savePredictionHistoryEntry(toDbEntry(entry), sid);
+   176→      }
+   177→    } catch (e) { console.error('[DB] savePredictionHistoryEntry failed:', e); }
+   178→  }
+   179→
+   180→  // Save engine state
+   181→  try {
+   182→    const state = engine.serialize();
+   183→    await dbService.saveEngineState(state, engine.getStats().totalSpins, sid);
+   184→  } catch (e) { console.error('[DB] saveEngineState failed:', e); }
+   185→}
+   186→
+   187→// =============================================================================
+   188→// Final Prediction computation + store update
+   189→// =============================================================================
+   190→// Recomputes the fused Final Prediction server-side (same logic as the client)
+   191→// and stores it in the shared store so /api/final-prediction can serve it.
+   192→function updateFinalPredictionStore(
+   193→  engine: RouletteEngine,
+   194→  enteredNumber: number,
+   195→  sid: string,
+   196→  lastResult: 'WIN' | 'MISS' | null,
+   197→  wins: number,
+   198→  losses: number,
+   199→  streak: number,
+   200→  bestStreak: number,
+   201→): void {
+   202→  const stats = engine.getStats();
+   203→  const totalSpins = stats.totalSpins;
+   204→  const prediction = engine.getCurrentPrediction();
+   205→  const aiColor = prediction?.combined.color ?? null;
+   206→
+   207→  // 4-spin gate (matches client logic)
+   208→  let finalColor: 'RED' | 'BLACK' | null = null;
+   209→  let sxDecision = '—';
+   210→  let source = '';
+   211→
+   212→  if (prediction && totalSpins >= 4) {
+   213→    // We don't have the client-side SX ensemble here, so we compute a simplified
+   214→    // SX-like signal from the engine's own color history. This keeps the API
+   215→    // self-contained.
+   216→    const recentColors = engine.getRecentSpins(30).map(s => s.color).filter(c => c !== 'green') as Color[];
+   217→    // SX-like: if recent 5 has ≥3 of a color → BET WIN (momentum); else BET MISS
+   218→    const last5 = recentColors.slice(-5);
+   219→    const redCount = last5.filter(c => c === 'red').length;
+   220→    const blackCount = last5.length - redCount;
+   221→    if (last5.length >= 3) {
+   222→      if (redCount >= 3 || blackCount >= 3) {
+   223→        sxDecision = 'BET WIN';
+   224→        finalColor = (aiColor ?? 'red') === 'red' ? 'RED' : 'BLACK';
+   225→        source = 'AI + SX:BET WIN';
+   226→      } else {
+   227→        sxDecision = 'BET MISS';
+   228→        finalColor = (aiColor === 'red' ? 'black' : 'red') === 'red' ? 'RED' : 'BLACK';
+   229→        source = 'AI↔ + SX:BET MISS';
+   230→      }
+   231→    } else {
+   232→      sxDecision = 'WAIT';
+   233→      finalColor = (aiColor ?? 'red') === 'red' ? 'RED' : 'BLACK';
+   234→      source = 'AI only (SX warming up)';
+   235→    }
+   236→  }
+   237→
+   238→  const record: FinalPredictionRecord = {
+   239→    serialNumber: totalSpins,
+   240→    spinNumber: enteredNumber,
+   241→    finalPrediction: finalColor,
+   242→    aiCombined: aiColor ? (aiColor === 'red' ? 'RED' : 'BLACK') : null,
+   243→    sxDecision,
+   244→    source,
+   245→    timestamp: new Date().toISOString(),
+   246→    wins,
+   247→    losses,
+   248→    streak,
+   249→    bestStreak,
+   250→    lastResult,
+   251→    sessionId: sid,
+   252→  };
+   253→  setFinalPrediction(record);
+   254→}
+   255→
+   256→// =============================================================================
+   257→// Helpers for settings (kept simple, no XGBoost)
+   258→// =============================================================================
+   259→async function getSetting(key: string): Promise<string | null> {
+   260→  try { return await dbService.getSetting(key); } catch { return memorySettings.get(key) ?? null; }
+   261→}
+   262→async function setSetting(key: string, value: string): Promise<void> {
+   263→  memorySettings.set(key, value);
+   264→  try { await dbService.setSetting(key, value); } catch { /* ignore */ }
+   265→}
+   266→
+   267→// =============================================================================
+   268→// API Route Handler
+   269→// =============================================================================
+   270→
+   271→export async function POST(request: NextRequest) {
+   272→  try {
+   273→    const body = await request.json();
+   274→    const { action, number, numbers, sessionId } = body;
+   275→    const sid = sessionId || 'default';
+   276→    const engine = await getOrCreateEngine(sid);
+   277→
+   278→    switch (action) {
+   279→      // ===========================================================
+   280→      // addSpin — main prediction flow (color-based)
+   281→      // ===========================================================
+   282→      case 'addSpin': {
+   283→        if (typeof number !== 'number' || number < 0 || number > 36) {
+   284→          return NextResponse.json({ error: 'Invalid number. Must be 0-36.' }, { status: 400 });
+   285→        }
+   286→        const result = engine.addSpin(number);
+   287→        const stats = engine.getStats();
+   288→        const colorDist = computeColorDistribution(engine);
+   289→        const betAction = result.prediction ? getBetAction(result.prediction.combined.confidence) : 'WAIT';
+   290→
+   291→        // Save to DB synchronously (so the response has the latest entry)
+   292→        await performBackgroundSpinProcessing(engine, number, sid, result.lastHistoryEntryId);
+   293→
+   294→        // ===== XGBoost in-process: auto-train + record outcome =====
+   295→        try {
+   296→          const allSpinsRaw = await dbService.getAllSpins().catch(() => []);
+   297→          const allNumbers = [...allSpinsRaw].reverse().map(s => s.number); // chronological
+   298→          // Auto-train if enough new spins accumulated
+   299→          xgboostEngine.maybeAutoTrain(allNumbers);
+   300→          // Record the outcome of the PREVIOUS prediction (if there was one)
+   301→          if (result.previousResult && result.prevPredictionColors?.combined) {
+   302→            const prevPredColor = result.prevPredictionColors.combined as Color;
+   303→            const conf = result.prediction?.combined.confidence ?? 0.5;
+   304→            xgboostEngine.lastSpinsForTraining = allNumbers.slice(-20);
+   305→            xgboostEngine.recordOutcome(prevPredColor, number, conf);
+   306→          }
+   307→        } catch (e) { console.error('[XGBoost] error:', e); }
+   308→
+   309→        // ===== Hierarchical Ensemble Pipeline (Phase 2 upgrade) =====
+   310→        // Engines → Meta Learner → AI Combined → Confidence Calibration → Confidence Gate
+   311→        // + Audit logging + Explainable AI + Champion-Challenger tracking
+   312→        let ensembleResult: ReturnType<typeof finalPredictionEngine.predict> = null;
+   313→        let ensembleExplanation: string | null = null;
+   314→        let calibrationResult: import('@/lib/engines/evaluation/confidence-calibrator').CalibrationResult | null = null;
+   315→        try {
+   316→          const allSpinsForEnsemble = (await dbService.getAllSpins().catch(() => []))
+   317→            .reverse()
+   318→            .map(s => (s as { number: number }).number);
+   319→
+   320→          // Phase 1: Update previous prediction's result in audit log
+   321→          if (result.previousResult && result.prevPredictionColors?.combined) {
+   322→            const actualColor = getBettableColor(number);
+   323→            const actualColorStr = actualColor ? (actualColor === 'red' ? 'RED' : 'BLACK') : 'GREEN';
+   324→            const prevPredColor = result.prevPredictionColors.combined as Color;
+   325→            const prevPredStr = prevPredColor === 'red' ? 'RED' : 'BLACK';
+   326→            const isWin = actualColor !== null && prevPredColor === actualColor;
+   327→            const reason = isWin
+   328→              ? `Prediction matched: predicted ${prevPredStr}, actual ${actualColorStr}`
+   329→              : actualColor === null
+   330→                ? `Green (0) — house edge, bet lost`
+   331→                : `Prediction missed: predicted ${prevPredStr}, actual ${actualColorStr}`;
+   332→            // Update audit log with result
+   333→            await predictionAudit.updateResult(stats.totalSpins - 1, sid, actualColorStr, number, isWin, reason).catch(() => {});
+   334→
+   335→            // Phase 3: Error analysis for failures
+   336→            if (!isWin && ensembleResult?.combined) {
+   337→              const analysis = errorAnalyzer.analyzeFailure({
+   338→                spinId: stats.totalSpins - 1,
+   339→                finalPrediction: prevPredStr,
+   340→                actualColor: actualColorStr,
+   341→                engineOutputs: ensembleResult.combined.engineOutputs.map(eo => ({
+   342→                  engineId: eo.engineId,
+   343→                  color: eo.color === 'red' ? 'RED' : 'BLACK',
+   344→                  confidence: eo.confidence,
+   345→                  weight: ensembleResult!.combined.engineWeights[eo.engineId] ?? 0.33,
+   346→                })),
+   347→                engineWeights: ensembleResult.combined.engineWeights,
+   348→                combinedConfidence: ensembleResult.combined.confidence,
+   349→                contextEntropy: ensembleResult.combined.metaLearnerAnalysis.context.entropy,
+   350→                contextStreak: ensembleResult.combined.metaLearnerAnalysis.context.streakLength,
+   351→                contextGap: Math.max(ensembleResult.combined.metaLearnerAnalysis.context.gapRed, ensembleResult.combined.metaLearnerAnalysis.context.gapBlack),
+   352→              });
+   353→              // Store error analysis reason
+   354→              await predictionAudit.updateResult(stats.totalSpins - 1, sid, actualColorStr, number, isWin, analysis.summary).catch(() => {});
+   355→            }
+   356→
+   357→            // Learn from the previous outcome
+   358→            const enginePredictions: Record<string, Color> = {};
+   359→            for (const eng of engineRegistry.getAll()) {
+   360→              enginePredictions[eng.id] = prevPredColor;
+   361→            }
+   362→            finalPredictionEngine.learn(
+   363→              allSpinsForEnsemble.slice(0, -1),
+   364→              actualColor,
+   365→              enginePredictions,
+   366→              engine.getConsecutiveMisses(),
+   367→            );
+   368→
+   369→            // Phase 4: Record outcome for calibration
+   370→            confidenceCalibrator.recordOutcome(ensembleResult?.combined.confidence ?? 0.5, isWin);
+   371→
+   372→            // Phase 10: Champion-Challenger tracking
+   373→            const champEngineAccuracies: Record<string, boolean> = {};
+   374→            for (const eng of engineRegistry.getAll()) {
+   375→              champEngineAccuracies[eng.id] = prevPredColor === actualColor;
+   376→            }
+   377→            championChallenger.updateOutcome(champEngineAccuracies);
+   378→          }
+   379→
+   380→          // Run the ensemble prediction for the NEXT spin
+   381→          ensembleResult = finalPredictionEngine.predict(allSpinsForEnsemble, engine.getConsecutiveMisses());
+   382→
+   383→          // Phase 4: Adaptive Confidence Calibration
+   384→          if (ensembleResult) {
+   385→            const recentAcc = engineRegistry.getAll().reduce((sum, eng) => {
+   386→              const s = eng.getStats();
+   387→              return sum + s.last100Accuracy;
+   388→            }, 0) / Math.max(1, engineRegistry.count);
+   389→            calibrationResult = confidenceCalibrator.calibrate(ensembleResult.combined.confidence, recentAcc);
+   390→            // Apply calibrated confidence
+   391→            ensembleResult.combined.confidence = calibrationResult.calibratedConfidence;
+   392→          }
+   393→
+   394→          // Phase 8: Generate explanation
+   395→          if (ensembleResult && calibrationResult) {
+   396→            const explanation = explainableAI.explain({
+   397→              finalColor: ensembleResult.combined.prediction,
+   398→              confidence: ensembleResult.combined.confidence,
+   399→              combined: ensembleResult.combined,
+   400→              inverted: false,
+   401→              sxDecision: '—',
+   402→              calibratedConfidence: calibrationResult.calibratedConfidence,
+   403→              calibrationReason: calibrationResult.reason,
+   404→            });
+   405→            ensembleExplanation = explanation.fullExplanation;
+   406→          }
+   407→
+   408→          // Phase 1: Log prediction to audit
+   409→          if (ensembleResult) {
+   410→            const engineOutputsMap: Record<string, { color: string; confidence: number; weight: number; probability?: number; matchedPattern?: string }> = {};
+   411→            for (const eo of ensembleResult.combined.engineOutputs) {
+   412→              engineOutputsMap[eo.engineId] = {
+   413→                color: eo.color.toUpperCase(),
+   414→                confidence: eo.confidence,
+   415→                weight: ensembleResult.combined.engineWeights[eo.engineId] ?? 0.33,
+   416→                probability: eo.probability,
+   417→                matchedPattern: eo.matchedPattern,
+   418→              };
+   419→            }
+   420→            await predictionAudit.log({
+   421→              spinId: stats.totalSpins,
+   422→              sessionId: sid,
+   423→              roulettePrediction: engineOutputsMap.roulette?.color,
+   424→              rouletteConfidence: engineOutputsMap.roulette?.confidence,
+   425→              rouletteWeight: engineOutputsMap.roulette?.weight,
+   426→              xgboostPrediction: engineOutputsMap.xgboost?.color,
+   427→              xgboostProbability: engineOutputsMap.xgboost?.probability,
+   428→              xgboostConfidence: engineOutputsMap.xgboost?.confidence,
+   429→              xgboostWeight: engineOutputsMap.xgboost?.weight,
+   430→              patternPrediction: engineOutputsMap.pattern?.color,
+   431→              patternConfidence: engineOutputsMap.pattern?.confidence,
+   432→              patternWeight: engineOutputsMap.pattern?.weight,
+   433→              patternMatched: engineOutputsMap.pattern?.matchedPattern,
+   434→              metaLearnerDecision: ensembleResult.combined.metaLearnerAnalysis.bestEngine,
+   435→              contextKey: ensembleResult.combined.metaLearnerAnalysis.contextKey,
+   436→              combinedRedScore: ensembleResult.combined.redScore,
+   437→              combinedBlackScore: ensembleResult.combined.blackScore,
+   438→              combinedConfidence: ensembleResult.combined.confidence,
+   439→              combinedPrediction: ensembleResult.combined.prediction.toUpperCase(),
+   440→              gateDecision: ensembleResult.betAction,
+   441→              explanation: ensembleExplanation,
+   442→            }).catch(() => {});
+   443→          }
+   444→
+   445→          // Phase 2: Run evaluation every 100 predictions
+   446→          const auditCount = await predictionAudit.count().catch(() => 0);
+   447→          if (engineEvaluation.shouldEvaluate(auditCount)) {
+   448→            await engineEvaluation.evaluate().catch(() => {});
+   449→          }
+   450→        } catch (e) { console.error('[Ensemble] error:', e); }
+   451→
+   452→        // Load SESSION-SCOPED history + spins from DB (not engine.getHistory which has ALL sessions)
+   453→        const dbHistory = await dbService.loadPredictionHistory(sid, 500).catch(() => []);
+   454→        const history = dbHistory.map(fromDbEntry);
+   455→        const dbSpins = await dbService.getSpinsBySession(sid).catch(() => []);
+   456→        const recentSpins = dbSpins.slice(-20).map(s => ({
+   457→          number: (s as { number: number }).number,
+   458→          color: getColor((s as { number: number }).number),
+   459→          timestamp: Date.now(),
+   460→        }));
+   461→
+   462→        const response = NextResponse.json({
+   463→          success: true,
+   464→          prediction: result.prediction,
+   465→          previousResult: result.previousResult
+   466→            ? { ...result.previousResult, previousNumber: number }
+   467→            : null,
+   468→          prevPredictionColors: result.prevPredictionColors,
+   469→          betAction,
+   470→          spins: recentSpins,
+   471→          totalSpins: stats.totalSpins,
+   472→          score: result.stats.score,
+   473→          stats,
+   474→          colorDistribution: colorDist,
+   475→          recentWinRate: stats.winRate,
+   476→          history,
+   477→          metaInfo: result.prediction?.metaInfo || null,
+   478→          historicalSpinsLoaded: sharedEngineSpinCount || 0,
+   479→          // ===== NEW: Hierarchical Ensemble data =====
+   480→          ensemble: ensembleResult ? {
+   481→            aiCombined: ensembleResult.combined,
+   482→            betAction: ensembleResult.betAction,
+   483→            betLabel: ensembleResult.betLabel,
+   484→            engineCount: engineRegistry.count,
+   485→            engineIds: engineRegistry.getIds(),
+   486→            engineStats: engineRegistry.getAllStats(),
+   487→          } : null,
+   488→          autoTrainStatus: {
+   489→            lastPredictionVerified: true,
+   490→            totalSpinsInEngine: stats.totalSpins,
+   491→            consecutiveMisses: engine.getConsecutiveMisses(),
+   492→            recoveryMode: engine.isInRecoveryMode(),
+   493→            xgboostAutoTrained: xgboostEngine.getStatus().trained,
+   494→            xgboostStatus: xgboostEngine.getStatus(),
+   495→          },
+   496→        });
+   497→
+   498→        // Update the shared Final Prediction store (for /api/final-prediction GET)
+   499→        const lastHistEntry = history.length > 0 ? historyistory.length - 1] : null;
+   500→        const lastResultStr: 'WIN' | 'MISS' | null = lastHistEntry
+   501→          ? (lastHistEntry.isWin ? 'WIN' : 'MISS')
+   502→          : null;
+   503→        let currentStreak = 0;
+   504→        let bestStreak = 0;
+   505→        if (history.length > 0) {
+   506→          for (let i = history.length - 1; i >= 0; i--) {
+   507→            if (history[i].isWin) currentStreak++;
+   508→            else break;
+   509→          }
+   510→          let s = 0;
+   511→          for (const h of history) {
+   512→            if (h.isWin) { s++; bestStreak = Math.max(bestStreak, s); }
+   513→            else { s = 0; }
+   514→          }
+   515→        }
+   516→        updateFinalPredictionStore(
+   517→          engine,
+   518→          number,
+   519→          sid,
+   520→          lastResultStr,
+   521→          stats.wins,
+   522→          stats.losses,
+   523→          currentStreak,
+   524→          bestStreak,
+   525→        );
+   526→
+   527→        return response;
+   528→      }
+   529→
+   530→      // ===========================================================
+   531→      // addBulkSpins — fast bulk entry
+   532→      // ===========================================================
+   533→      case 'addBulkSpins': {
+   534→        if (!Array.isArray(numbers) || numbers.length === 0) {
+   535→          return NextResponse.json({ error: 'Invalid numbers array.' }, { status: 400 });
+   536→        }
+   537→        let lastResult: ReturnType<typeof engine.addSpin> | null = null;
+   538→        const validNumbers: number[] = [];
+   539→        for (const num of numbers) {
+   540→          if (typeof num === 'number' && num >= 0 && num <= 36) {
+   541→            const r = engine.addSpin(num);
+   542→            lastResult = r;
+   543→            validNumbers.push(num);
+   544→          }
+   545→        }
+   546→        if (!lastResult) {
+   547→          return NextResponse.json({ error: 'No valid numbers.' }, { status: 400 });
+   548→        }
+   549→        const stats = engine.getStats();
+   550→        const response = NextResponse.json({
+   551→          success: true,
+   552→          prediction: lastResult.prediction,
+   553→          previousResult: lastResult.previousResult
+   554→            ? { ...lastResult.previousResult, previousNumber: validNumbers[validNumbers.length - 1] }
+   555→            : null,
+   556→          prevPredictionColors: lastResult.prevPredictionColors,
+   557→          betAction: lastResult.prediction ? getBetAction(lastResult.prediction.combined.confidence) : 'WAIT',
+   558→          spins: engine.getRecentSpins(20),
+   559→          totalSpins: stats.totalSpins,
+   560→          score: lastResult.stats.score,
+   561→          stats,
+   562→          colorDistribution: computeColorDistribution(engine),
+   563→          recentWinRate: stats.winRate,
+   564→          history: engine.getHistory(),
+   565→          metaInfo: lastResult.prediction?.metaInfo || null,
+   566→          historicalSpinsLoaded: sharedEngineSpinCount || 0,
+   567→          autoTrainStatus: {
+   568→            totalSpinsInEngine: stats.totalSpins,
+   569→            consecutiveMisses: engine.getConsecutiveMisses(),
+   570→            recoveryMode: engine.isInRecoveryMode(),
+   571→          },
+   572→        });
+   573→        setImmediate(async () => {
+   574→          for (const num of validNumbers) {
+   575→            try { await performBackgroundSpinProcessing(engine, num, sid, null); } catch {}
+   576→          }
+   577→        });
+   578→        return response;
+   579→      }
+   580→
+   581→      // ===========================================================
+   582→      case 'undo': {
+   583→        engine.undo();
+   584→        const stats = engine.getStats();
+   585→        return NextResponse.json({
+   586→          success: true,
+   587→          spins: engine.getRecentSpins(20),
+   588→          totalSpins: stats.totalSpins,
+   589→          stats,
+   590→          colorDistribution: computeColorDistribution(engine),
+   591→          history: engine.getHistory(),
+   592→          prediction: engine.getCurrentPrediction(),
+   593→          historicalSpinsLoaded: sharedEngineSpinCount || 0,
+   594→        });
+   595→      }
+   596→
+   597→      case 'clear': {
+   598→        resetEngineCache();
+   599→        await dbService.clearAllData().catch(() => {});
+   600→        const freshEngine = await getOrCreateEngine(sid);
+   601→        const freshStats = freshEngine.getStats();
+   602→        return NextResponse.json({
+   603→          success: true,
+   604→          spins: [],
+   605→          totalSpins: 0,
+   606→          stats: freshStats,
+   607→          colorDistribution: { red: 0, black: 0, green: 0 },
+   608→          history: [],
+   609→          historicalSpinsLoaded: 0,
+   610→        });
+   611→      }
+   612→
+   613→      case 'deleteDataByDateRange': {
+   614→        const startDate = String(body.startDate || '');
+   615→        const endDate = String(body.endDate || '');
+   616→        if (!startDate || !endDate) {
+   617→          return NextResponse.json({ success: false, error: 'startDate and endDate required' }, { status: 400 });
+   618→        }
+   619→        try {
+   620→          const result = await dbService.deleteDataByDateRange(startDate, endDate);
+   621→          resetEngineCache();
+   622→          const freshEngine = await getOrCreateEngine(sid);
+   623→          const freshStats = freshEngine.getStats();
+   624→          return NextResponse.json({
+   625→            success: true,
+   626→            message: `Deleted ${result.spinsDeleted} spin(s)`,
+   627→            deleted: result,
+   628→            stats: freshStats,
+   629→            totalSpins: freshStats.totalSpins,
+   630→            history: freshEngine.getHistory(),
+   631→          });
+   632→        } catch (e) {
+   633→          return NextResponse.json({ success: false, error: e instanceof Error ? e.message : String(e) }, { status: 400 });
+   634→        }
+   635→      }
+   636→
+   637→      case 'getAISystems': {
+   638→        const { AI_SYSTEMS, getAISystemsByCategory, getAISystemStats } = await import('@/lib/roulette/ai-systems-registry');
+   639→        return NextResponse.json({
+   640→          success: true,
+   641→          systems: AI_SYSTEMS,
+   642→          byCategory: getAISystemsByCategory(),
+   643→          stats: getAISystemStats(),
+   644→        });
+   645→      }
+   646→
+   647→      case 'getState': {
+   648→        const stats = engine.getStats();
+   649→        const lastPred = engine.getCurrentPrediction();
+   650→
+   651→        // SESSION-SCOPED: use DB history for THIS session only. If no DB history,
+   652→        // display is EMPTY (new session = fresh start). The engine still learns
+   653→        // from all sessions, but the display is session-scoped.
+   654→        let displayHistory: HistoryEntry[] = [];
+   655→        let recentSpins: { number: number; color: SpinColor; timestamp: number }[] = [];
+   656→        try {
+   657→          const storedHistory = await dbService.loadPredictionHistory(sid, 500);
+   658→          displayHistory = storedHistory.map(fromDbEntry);
+   659→          const dbSpins = await dbService.getSpinsBySession(sid);
+   660→          recentSpins = dbSpins.slice(-20).map(s => ({
+   661→            number: (s as { number: number }).number,
+   662→            color: getColor((s as { number: number }).number),
+   663→            timestamp: Date.now(),
+   664→          }));
+   665→        } catch { /* empty display */ }
+   666→
+   667→        return NextResponse.json({
+   668→          success: true,
+   669→          spins: recentSpins,
+   670→          totalSpins: stats.totalSpins,
+   671→          stats,
+   672→          prediction: lastPred,
+   673→          colorDistribution: computeColorDistribution(engine),
+   674→          recentWinRate: stats.winRate,
+   675→          history: displayHistory,
+   676→          metaInfo: lastPred?.metaInfo || null,
+   677→          historicalSpinsLoaded: sharedEngineSpinCount || 0,
+   678→          autoTrainStatus: {
+   679→            totalSpinsInEngine: stats.totalSpins,
+   680→            consecutiveMisses: engine.getConsecutiveMisses(),
+   681→            recoveryMode: engine.isInRecoveryMode(),
+   682→          },
+   683→        });
+   684→      }
+   685→
+   686→      case 'loadHistory': {
+   687→        try {
+   688→          const stats = engine.getStats();
+   689→          const lastPred = engine.getCurrentPrediction();
+   690→          // SESSION-SCOPED: DB history for THIS session only. Empty if new session.
+   691→          let displayHistory: HistoryEntry[] = [];
+   692→          let storedRaw: dbService.PredictionHistoryEntry[] = [];
+   693→          let recentSpins: { number: number; color: SpinColor; timestamp: number }[] = [];
+   694→          try {
+   695→            storedRaw = await dbService.loadPredictionHistory(sid, 500);
+   696→            displayHistory = storedRaw.map(fromDbEntry);
+   697→            const dbSpins = await dbService.getSpinsBySession(sid);
+   698→            recentSpins = dbSpins.slice(-20).map(s => ({
+   699→              number: (s as { number: number }).number,
+   700→              color: getColor((s as { number: number }).number),
+   701→              timestamp: Date.now(),
+   702→            }));
+   703→          } catch {}
+   704→          // Consistent stats from session history
+   705→          const wins = displayHistory.filter(h => h.isWin).length;
+   706→          const losses = displayHistory.length - wins;
+   707→          const score = displayHistory.reduce((s, h) => s + (h.scoreDelta ?? (h.isWin ? 1 : -1)), 0);
+   708→          const consistentStats = {
+   709→            ...stats,
+   710→            wins, losses, score,
+   711→            winRate: displayHistory.length > 0 ? wins / displayHistory.length : 0,
+   712→          };
+   713→          return NextResponse.json({
+   714→            success: true,
+   715→            replayedCount: sharedEngineSpinCount,
+   716→            spinsLoaded: sharedEngineSpinCount,
+   717→            spins: recentSpins,
+   718→            totalSpins: consistentStats.totalSpins,
+   719→            stats: consistentStats,
+   720→            prediction: lastPred,
+   721→            colorDistribution: computeColorDistribution(engine),
+   722→            recentWinRate: consistentStats.winRate,
+   723→            history: displayHistory,
+   724→            historicalSpinsLoaded: sharedEngineSpinCount,
+   725→            autoTrainStatus: {
+   726→              totalSpinsInEngine: consistentStats.totalSpins,
+   727→              consecutiveMisses: engine.getConsecutiveMisses(),
+   728→              recoveryMode: engine.isInRecoveryMode(),
+   729→            },
+   730→          });
+   731→        } catch (e) {
+   732→          return NextResponse.json({ success: false, error: 'Failed to reload history.' }, { status: 500 });
+   733→        }
+   734→      }
+   735→
+   736→      case 'verifyDatabase': {
+   737→        try {
+   738→          const totalSpinsInDB = await dbService.getTotalSpinCount();
+   739→          return NextResponse.json({
+   740→            success: true,
+   741→            health: {
+   742→              dbAccessible: true,
+   743→              dbInfo: 'sqlite',
+   744→              totalSpinsInDB,
+   745→              status: 'healthy',
+   746→            },
+   747→          });
+   748→        } catch {
+   749→          return NextResponse.json({ success: false, health: { dbAccessible: false, status: 'unhealthy' } });
+   750→        }
+   751→      }
+   752→
+   753→      case 'getDBSpinCount': {
+   754→        try {
+   755→          const count = await dbService.getTotalSpinCount();
+   756→          return NextResponse.json({ success: true, totalSpinsInDB: count });
+   757→        } catch {
+   758→          return NextResponse.json({ success: false, totalSpinsInDB: 0 });
+   759→        }
+   760→      }
+   761→
+   762→      case 'setupDatabase': {
+   763→        return NextResponse.json({ success: true, message: 'Database is ready (SQLite).' });
+   764→      }
+   765→
+   766→      // ===========================================================
+   767→      // ===========================================================
+   768→      // XGBoost (in-process TypeScript — no Python needed)
+   769→      // ===========================================================
+   770→      case 'getSettings': {
+   771→        const status = xgboostEngine.getStatus();
+   772→        return NextResponse.json({
+   773→          success: true,
+   774→          settings: {
+   775→            xgboostServerUrl: '(in-process, no URL needed)',
+   776→            xgboostEnabled: true,
+   777→            modelVersion: status.modelVersion,
+   778→          },
+   779→          xgboostStatus: status,
+   780→        });
+   781→      }
+   782→
+   783→      case 'saveSettings': {
+   784→        // No settings to save (in-process); return current status
+   785→        const status = xgboostEngine.getStatus();
+   786→        return NextResponse.json({
+   787→          success: true,
+   788→          settings: { xgboostServerUrl: '(in-process)', xgboostEnabled: true },
+   789→          connectionStatus: status,
+   790→        });
+   791→      }
+   792→
+   793→      case 'testXGBoostConnection': {
+   794→        // Always "connected" — it's in-process
+   795→        const status = xgboostEngine.getStatus();
+   796→        return NextResponse.json({
+   797→          success: true,
+   798→          status: { connected: true, ...status },
+   799→          serverUrl: '(in-process)',
+   800→        });
+   801→      }
+   802→
+   803→      case 'trainXGBoost': {
+   804→        const requestedSpins = body.trainingSpins;
+   805→        let allSpins: { number: number }[];
+   806→        if (requestedSpins === 0 || requestedSpins === undefined || requestedSpins === null) {
+   807→          allSpins = await dbService.getAllSpins();
+   808→        } else {
+   809→          allSpins = await dbService.getRecentSpins(requestedSpins);
+   810→        }
+   811→        const numbers = allSpins.map(s => s.number);
+   812→        const result = xgboostEngine.train(numbers);
+   813→        await setSetting('modelVersion', result.success ? `xgb_ts_trained_${Date.now()}` : 'none').catch(() => {});
+   814→        return NextResponse.json({
+   815→          success: result.success,
+   816→          accuracy: result.accuracy,
+   817→          error: result.error,
+   818→          trainingSpins: result.trainingSpins,
+   819→          status: xgboostEngine.getStatus(),
+   820→        });
+   821→      }
+   822→
+   823→      case 'getXGBoostPrediction': {
+   824→        const recentSpinsList = engine.getRecentSpins(30).map(s => s.number);
+   825→        const pred = xgboostEngine.predictEnsemble(recentSpinsList);
+   826→        if (!pred) {
+   827→          return NextResponse.json({ success: false, error: 'Need ≥5 spins' });
+   828→        }
+   829→        return NextResponse.json({
+   830→          success: true,
+   831→          prediction: pred,
+   832→          status: xgboostEngine.getStatus(),
+   833→        });
+   834→      }
+   835→
+   836→      case 'analyzeMissesXGBoost': {
+   837→        const analysis = xgboostEngine.analyzeMisses();
+   838→        const featureImportance = xgboostEngine.getFeatureImportance();
+   839→        const dangerScores = xgboostEngine.getDangerScores();
+   840→        return NextResponse.json({
+   841→          success: true,
+   842→          analysis,
+   843→          featureImportance,
+   844→          dangerScores,
+   845→          status: xgboostEngine.getStatus(),
+   846→        });
+   847→      }
+   848→
+   849→      case 'getXGBoostStatus': {
+   850→        return NextResponse.json({
+   851→          success: true,
+   852→          status: xgboostEngine.getStatus(),
+   853→          featureImportance: xgboostEngine.getFeatureImportance(),
+   854→          missAnalysis: xgboostEngine.analyzeMisses(),
+   855→        });
+   856→      }
+   857→
+   858→      // ===========================================================
+   859→      // NEW: Hierarchical Ensemble Stats
+   860→      // ===========================================================
+   861→      case 'getEnsembleStats': {
+   862→        const allSpinsRaw = await dbService.getAllSpins().catch(() => []);
+   863→        const allNumbers = [...allSpinsRaw].reverse().map(s => s.number);
+   864→        const ensemblePred = finalPredictionEngine.predict(allNumbers, engine.getConsecutiveMisses());
+   865→        return NextResponse.json({
+   866→          success: true,
+   867→          engineCount: engineRegistry.count,
+   868→          engineIds: engineRegistry.getIds(),
+   869→          engineStats: engineRegistry.getAllStats(),
+   870→          ensemblePrediction: ensemblePred,
+   871→          fullStats: finalPredictionEngine.getStats(),
+   872→        });
+   873→      }
+   874→
+   875→      case 'runSimulation': {
+   876→        return NextResponse.json({ success: false, error: 'Simulation not available in color edition.' });
+   877→      }
+   878→
+   879→      case 'getAdaptiveMetrics': {
+   880→        const stats = engine.getStats();
+   881→        return NextResponse.json({
+   882→          success: true,
+   883→          metrics: {
+   884→            metaLearner: stats.metaLearner,
+   885→            windowedPerformance: stats.windowedPerformance,
+   886→            entropy: stats.entropy,
+   887→          },
+   888→          lastAdjustment: null,
+   889→        });
+   890→      }
+   891→
+   892→      // ===========================================================
+   893→      // SESSION MANAGEMENT
+   894→      // ===========================================================
+   895→      case 'listSessions': {
+   896→        const sessions = await dbService.listSessions();
+   897→        return NextResponse.json({ success: true, sessions });
+   898→      }
+   899→
+   900→      case 'newSession': {
+   901→        const newSid = `session-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+   902→        resetEngineCache();
+   903→        await dbService.clearEngineState().catch(() => {});
+   904→        return NextResponse.json({ success: true, sessionId: newSid });
+   905→      }
+   906→
+   907→      case 'deleteSession': {
+   908→        const targetSid = String(body.sessionId || body.targetSessionId || '');
+   909→        if (!targetSid) return NextResponse.json({ error: 'sessionId required' }, { status: 400 });
+   910→        const result = await dbService.deleteSession(targetSid);
+   911→        resetEngineCache();
+   912→        return NextResponse.json({ success: true, ...result });
+   913→      }
+   914→
+   915→      case 'exportSession': {
+   916→        const targetSid = String(body.sessionId || body.targetSessionId || sessionId);
+   917→        if (!targetSid) return NextResponse.json({ error: 'sessionId required' }, { status: 400 });
+   918→        const data = await dbService.exportSession(targetSid);
+   919→        if (!data) return NextResponse.json({ error: 'Session not found or empty' }, { status: 404 });
+   920→        return NextResponse.json({ success: true, ...data });
+   921→      }
+   922→
+   923→      case 'importSession': {
+   924→        const targetSid = String(body.sessionId || `session-imported-${Date.now()}`);
+   925→        const spinsArr = Array.isArray(body.spins) ? body.spins : [];
+   926→        if (spinsArr.length === 0) return NextResponse.json({ error: 'No spins to import' }, { status: 400 });
+   927→        const imported = await dbService.importSessionData(targetSid, spinsArr);
+   928→        resetEngineCache();
+   929→        return NextResponse.json({ success: true, sessionId: targetSid, spinsImported: imported });
+   930→      }
+   931→
+   932→      // ===========================================================
+   933→      // SAVED DATE RANGES + DELETE SECRETS
+   934→      // ===========================================================
+   935→      case 'saveDateRange': {
+   936→        const label = String(body.label || `Range ${new Date().toLocaleDateString()}`);
+   937→        const startDate = String(body.startDate || '');
+   938→        const endDate = String(body.endDate || 'now');
+   939→        if (!startDate) return NextResponse.json({ error: 'startDate required' }, { status: 400 });
+   940→        const range = await dbService.saveDateRange(label, startDate, endDate);
+   941→        return NextResponse.json({ success: true, range });
+   942→      }
+   943→
+   944→      case 'listSavedRanges': {
+   945→        const ranges = await dbService.listSavedRanges();
+   946→        return NextResponse.json({ success: true, ranges });
+   947→      }
+   948→
+   949→      case 'deleteSavedRange': {
+   950→        const rangeId = String(body.rangeId || '');
+   951→        if (!rangeId) return NextResponse.json({ error: 'rangeId required' }, { status: 400 });
+   952→        await dbService.deleteSavedRange(rangeId);
+   953→        return NextResponse.json({ success: true });
+   954→      }
+   955→
+   956→      case 'generateDeleteSecret': {
+   957→        const label = String(body.label || 'Delete Secret');
+   958→        const rangeId = body.rangeId ? String(body.rangeId) : null;
+   959→        const expiresAt = body.expiresAt ? String(body.expiresAt) : null;
+   960→        const secret = await dbService.generateDeleteSecret({ label, rangeId, expiresAt });
+   961→        const host = request.headers.get('host') || 'localhost:3000';
+   962→        const proto = request.headers.get('x-forwarded-proto') || 'http';
+   963→        const apiUrl = `${proto}://${host}/api/range-delete?secret=${(secret as { secret: string }).secret}`;
+   964→        return NextResponse.json({ success: true, secret, apiUrl });
+   965→      }
+   966→
+   967→      case 'listDeleteSecrets': {
+   968→        const secrets = await dbService.listDeleteSecrets();
+   969→        const host = request.headers.get('host') || 'localhost:3000';
+   970→        const proto = request.headers.get('x-forwarded-proto') || 'http';
+   971→        const withUrls = (secrets as { secret: string }[]).map(s => ({
+   972→          ...s,
+   973→          apiUrl: `${proto}://${host}/api/range-delete?secret=${s.secret}`,
+   974→        }));
+   975→        return NextResponse.json({ success: true, secrets: withUrls });
+   976→      }
+   977→
+   978→      case 'deleteDeleteSecret': {
+   979→        const secretKey = String(body.secret || '');
+   980→        if (!secretKey) return NextResponse.json({ error: 'secret required' }, { status: 400 });
+   981→        await dbService.deleteDeleteSecret(secretKey);
+   982→        return NextResponse.json({ success: true });
+   983→      }
+   984→
+   985→      case 'deleteBySavedRange': {
+   986→        const rangeId = String(body.rangeId || '');
+   987→        if (!rangeId) return NextResponse.json({ error: 'rangeId required' }, { status: 400 });
+   988→        const ranges = await dbService.listSavedRanges() as { id: string; startDate: string; endDate: string }[];
+   989→        const range = ranges.find(r => r.id === rangeId);
+   990→        if (!range) return NextResponse.json({ error: 'Saved range not found' }, { status: 404 });
+   991→        const endDate = range.endDate === 'now' ? new Date().toISOString().slice(0, 10) : range.endDate;
+   992→        const result = await dbService.deleteDataByDateRange(range.startDate, endDate);
+   993→        resetEngineCache();
+   994→        await dbService.clearEngineState().catch(() => {});
+   995→        return NextResponse.json({ success: true, ...result });
+   996→      }
+   997→
+   998→      // ===========================================================
+   999→      // Survivor X feedback — frontend sends the ensemble's color pick
+  1000→      // ===========================================================
+  1001→      case 'setSurvivorXSignal': {
+  1002→        const color = body.color as Color | null;
+  1003→        const confidence = typeof body.confidence === 'number' ? body.confidence : 0.5;
+  1004→        engine.setSurvivorXSignal(color, confidence);
+  1005→        return NextResponse.json({ success: true });
+  1006→      }
+  1007→
+  1008→      default:
+  1009→        return NextResponse.json({ error: 'Invalid action.' }, { status: 400 });
+  1010→    }
+  1011→  } catch (error) {
+  1012→    console.error('Roulette API error:', error);
+  1013→    const errorMessage = error instanceof Error ? error.message : String(error);
+  1014→    return NextResponse.json({ error: 'Internal server error.', details: errorMessage }, { status: 500 });
+  1015→  }
+  1016→}
+  1017→
+  1018→export async function GET() {
+  1019→  let dbHealth = { dbAccessible: false, totalSpins: 0 };
+  1020→  try {
+  1021→    const totalSpins = await dbService.getTotalSpinCount();
+  1022→    dbHealth = { dbAccessible: true, totalSpins };
+  1023→  } catch {}
+  1024→  return NextResponse.json({ status: 'ok', dbHealth, edition: 'RED/BLACK' });
+  1025→}
+  1026→

@@ -1,0 +1,802 @@
+   700→      timestamp: new Date().toISOString(),
+   701→      wins: finalStats.wins,
+   702→      losses: finalStats.losses,
+   703→      streak: finalStats.streak,
+   704→      bestStreak: finalStats.bestStreak,
+   705→      lastResult: finalResult?.isWin ? 'WIN' : finalResult ? 'MISS' : null,
+   706→      sessionId,
+   707→    };
+   708→    fetch('/api/final-prediction', {
+   709→      method: 'POST',
+   710→      headers: { 'Content-Type': 'application/json' },
+   711→      body: JSON.stringify(record),
+   712→    }).catch(() => { /* non-critical */ });
+   713→  }, [finalPrediction, finalResult, finalStats, totalSpins, spins, sessionId]);
+   714→
+   715→  // LEARNING: when a new WIN/MISS outcome arrives from dozenv38's history,
+   716→  // evaluate the ensemble's previous prediction and update model weights.
+   717→  // NOTE: sxInvert + sxInvertHistory are declared ABOVE this effect so the
+   718→  // temporal-dead-zone error is avoided when the effect references them.
+   719→  useEffect(() => {
+   720→    if (sxBits.length === 0) return;
+   721→    if (sxBits.length === sxPrevLenRef.current + 1) {
+   722→      const actual = sxBits[sxBits.length - 1] as 0 | 1;
+   723→      setSxModels(prev => updateLearning(prev, sxPrevVotesRef.current, actual));
+   724→      // Record the invert state at the time this entry was evaluated
+   725→      setSxInvertHistory(prev => [...prev, sxInvert]);
+   726→    }
+   727→    sxPrevLenRef.current = sxBits.length;
+   728→    if (sxEnsemble) sxPrevVotesRef.current = captureVotes(sxEnsemble.votes);
+   729→  }, [sxBits, sxEnsemble, sxInvert]);
+   730→
+   731→  // Persist the 63 models' learning state to localStorage
+   732→  useEffect(() => { saveModels(sxModels); }, [sxModels]);
+   733→
+   734→  // Classical analysis (x4 engine) on the same auto-fed sequence
+   735→  const sxAnalysis = useMemo<SurvivorAnalysisResult>(() => {
+   736→    const raw = history
+   737→      .filter(e => e.result === 'WIN' || e.result === 'MISS')
+   738→      .map(e => e.isWin ? 'win' : 'miss')
+   739→      .join(',');
+   740→    return survivorAnalyze(raw);
+   741→  }, [history]);
+   742→
+   743→  const sxReset = useCallback(() => {
+   744→    setSxModels(resetLearning());
+   745→    sxPrevVotesRef.current = new Map();
+   746→    sxPrevLenRef.current = 0;
+   747→    setSxInvertHistory([]);
+   748→  }, []);
+   749→
+   750→  // ===== SESSION MANAGER =====
+   751→  const [sessionList, setSessionList] = useState<SessionInfo[]>([]);
+   752→  const [sessionLoading, setSessionLoading] = useState(false);
+   753→  const [sessionFilterStart, setSessionFilterStart] = useState('');
+   754→  const [sessionFilterEnd, setSessionFilterEnd] = useState('');
+   755→  const [sessionPanelOpen, setSessionPanelOpen] = useState(false);
+   756→  const [sessionImportText, setSessionImportText] = useState('');
+   757→  const [sessionShowImport, setSessionShowImport] = useState(false);
+   758→  const [sessionConfirmDelete, setSessionConfirmDelete] = useState<string | null>(null);
+   759→  const [sessionMessage, setSessionMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
+   760→
+   761→  // Load the session list from the backend
+   762→  const refreshSessions = useCallback(async () => {
+   763→    setSessionLoading(true);
+   764→    try {
+   765→      const res = await fetch('/api/roulette', {
+   766→        method: 'POST',
+   767→        headers: { 'Content-Type': 'application/json' },
+   768→        body: JSON.stringify({ action: 'listSessions' }),
+   769→      });
+   770→      const data = await safeJson<{ success?: boolean; sessions?: SessionInfo[] }>(res);
+   771→      if (data.success && Array.isArray(data.sessions)) {
+   772→        setSessionList(data.sessions);
+   773→      }
+   774→    } catch (err) {
+   775→      console.error('Session list error:', err);
+   776→    } finally {
+   777→      setSessionLoading(false);
+   778→    }
+   779→  }, []);
+   780→
+   781→  // Start a brand-new session (generates a new session ID, resets engine)
+   782→  const startNewSession = useCallback(async () => {
+   783→    try {
+   784→      const res = await fetch('/api/roulette', {
+   785→        method: 'POST',
+   786→        headers: { 'Content-Type': 'application/json' },
+   787→        body: JSON.stringify({ action: 'newSession', sessionId }),
+   788→      });
+   789→      const data = await safeJson<{ success?: boolean; sessionId?: string }>(res);
+   790→      if (data.success && data.sessionId) {
+   791→        // Update the stored session ID so future spins go to the new session
+   792→        if (typeof window !== 'undefined') {
+   793→          localStorage.setItem('roulette-session-id', data.sessionId);
+   794→        }
+   795→        // Reload the page to fully reset state with the new session
+   796→        window.location.reload();
+   797→      }
+   798→    } catch (err) {
+   799→      setSessionMessage({ type: 'error', text: 'নতুন সেশন তৈরি ব্যর্থ: ' + String(err) });
+   800→    }
+   801→  }, [sessionId]);
+   802→
+   803→  // Load (switch to) an existing session
+   804→  const loadSession = useCallback(async (targetSid: string) => {
+   805→    if (typeof window !== 'undefined') {
+   806→      localStorage.setItem('roulette-session-id', targetSid);
+   807→    }
+   808→    // Reload the page so the engine replays the loaded session's spins
+   809→    window.location.reload();
+   810→  }, []);
+   811→
+   812→  // Delete a session
+   813→  const deleteSessionById = useCallback(async (targetSid: string) => {
+   814→    try {
+   815→      const res = await fetch('/api/roulette', {
+   816→        method: 'POST',
+   817→        headers: { 'Content-Type': 'application/json' },
+   818→        body: JSON.stringify({ action: 'deleteSession', sessionId, targetSessionId: targetSid }),
+   819→      });
+   820→      const data = await safeJson<{ success?: boolean; spinsDeleted?: number }>(res);
+   821→      if (data.success) {
+   822→        setSessionMessage({ type: 'success', text: `সেশন মুছে ফেলা হয়েছে (${data.spinsDeleted || 0} spins)` });
+   823→        setSessionConfirmDelete(null);
+   824→        await refreshSessions();
+   825→        // If we deleted the current session, start fresh
+   826→        if (targetSid === sessionId) {
+   827→          startNewSession();
+   828→        }
+   829→      } else {
+   830→        setSessionMessage({ type: 'error', text: 'মুছতে সমস্যা হয়েছে' });
+   831→      }
+   832→    } catch (err) {
+   833→      setSessionMessage({ type: 'error', text: 'Delete error: ' + String(err) });
+   834→    }
+   835→  }, [sessionId, refreshSessions, startNewSession]);
+   836→
+   837→  // Download a session as JSON file
+   838→  const downloadSession = useCallback(async (targetSid: string) => {
+   839→    try {
+   840→      const res = await fetch('/api/roulette', {
+   841→        method: 'POST',
+   842→        headers: { 'Content-Type': 'application/json' },
+   843→        body: JSON.stringify({ action: 'exportSession', sessionId, targetSessionId: targetSid }),
+   844→      });
+   845→      const data = await safeJson<{ success?: boolean; spins?: unknown[] }>(res);
+   846→      if (data.success && data.spins) {
+   847→        const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+   848→        const url = URL.createObjectURL(blob);
+   849→        const a = document.createElement('a');
+   850→        a.href = url;
+   851→        a.download = `session-${targetSid}-${Date.now()}.json`;
+   852→        document.body.appendChild(a);
+   853→        a.click();
+   854→        document.body.removeChild(a);
+   855→        URL.revokeObjectURL(url);
+   856→        setSessionMessage({ type: 'success', text: 'সেশন ডাউনলোড হয়েছে' });
+   857→      } else {
+   858→        setSessionMessage({ type: 'error', text: 'ডাউনলোড ব্যর্থ' });
+   859→      }
+   860→    } catch (err) {
+   861→      setSessionMessage({ type: 'error', text: 'Download error: ' + String(err) });
+   862→    }
+   863→  }, [sessionId]);
+   864→
+   865→  // Import a session from JSON text
+   866→  const importSession = useCallback(async () => {
+   867→    try {
+   868→      const parsed = JSON.parse(sessionImportText);
+   869→      const spins = Array.isArray(parsed.spins) ? parsed.spins : [];
+   870→      if (spins.length === 0) {
+   871→        setSessionMessage({ type: 'error', text: 'ফাইলে কোনো স্পিন নেই' });
+   872→        return;
+   873→      }
+   874→      const importSid = parsed.sessionId || `session-imported-${Date.now()}`;
+   875→      const res = await fetch('/api/roulette', {
+   876→        method: 'POST',
+   877→        headers: { 'Content-Type': 'application/json' },
+   878→        body: JSON.stringify({ action: 'importSession', sessionId: importSid, spins }),
+   879→      });
+   880→      const data = await safeJson<{ success?: boolean; spinsImported?: number }>(res);
+   881→      if (data.success) {
+   882→        setSessionMessage({ type: 'success', text: `${data.spinsImported || 0} স্পিন ইমপোর্ট হয়েছে` });
+   883→        setSessionImportText('');
+   884→        setSessionShowImport(false);
+   885→        await refreshSessions();
+   886→      } else {
+   887→        setSessionMessage({ type: 'error', text: 'ইমপোর্ট ব্যর্থ' });
+   888→      }
+   889→    } catch (err) {
+   890→      setSessionMessage({ type: 'error', text: 'Invalid JSON: ' + String(err) });
+   891→    }
+   892→  }, [sessionImportText, refreshSessions]);
+   893→
+   894→  // Handle file upload for import
+   895→  const handleImportFile = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+   896→    const file = e.target.files?.[0];
+   897→    if (!file) return;
+   898→    const reader = new FileReader();
+   899→    reader.onload = (ev) => {
+   900→      setSessionImportText(String(ev.target?.result || ''));
+   901→    };
+   902→    reader.readAsText(file);
+   903→  }, []);
+   904→
+   905→  // Filtered session list by date range
+   906→  const filteredSessions = useMemo(() => {
+   907→    if (!sessionFilterStart && !sessionFilterEnd) return sessionList;
+   908→    const start = sessionFilterStart ? new Date(sessionFilterStart + 'T00:00:00') : null;
+   909→    const end = sessionFilterEnd ? new Date(sessionFilterEnd + 'T23:59:59') : null;
+   910→    return sessionList.filter((s) => {
+   911→      const d = s.lastActive;
+   912→      if (start && d < start) return false;
+   913→      if (end && d > end) return false;
+   914→      return true;
+   915→    });
+   916→  }, [sessionList, sessionFilterStart, sessionFilterEnd]);
+   917→
+   918→  // ---- Shared state update helper ----
+   919→  // Extracted from apiCall() so loadHistory() and mount getState can reuse the same logic
+   920→  const applyApiState = useCallback((data: Record<string, unknown>) => {
+   921→    if (data.spins) {
+   922→      setSpins(data.spins.map((s: SpinData) => ({
+   923→        number: s.number ?? s,
+   924→        color: getColor(s.number ?? s),
+   925→        timestamp: s.timestamp ?? Date.now(),
+   926→      })));
+   927→    }
+   928→    if (data.totalSpins !== undefined) setTotalSpins(data.totalSpins as number);
+   929→    if (data.prediction) setPrediction(data.prediction as SystemPrediction);
+   930→    if (data.history) setHistory(data.history as ApiHistoryEntry[]);
+   931→    if (data.colorDistribution) setColorDistribution(data.colorDistribution as Record<string, number>);
+   932→    if (data.recentWinRate !== undefined) setRecentWinRate(data.recentWinRate as number);
+   933→    if (data.metaInfo) setMetaInfo(data.metaInfo as MetaInfo);
+   934→    // BET / WAIT / SKIP confidence gate
+   935→    if (data.betAction) setBetAction(data.betAction as 'BET' | 'WAIT' | 'SKIP');
+   936→    else if (data.prediction) {
+   937→      const conf = (data.prediction as SystemPrediction).combined?.confidence ?? 0.5;
+   938→      setBetAction(conf >= 0.56 ? 'BET' : conf >= 0.5 ? 'WAIT' : 'SKIP');
+   939→    }
+   940→
+   941→    // Stats
+   942→    if (data.stats) {
+   943→      const s = data.stats as Record<string, unknown>;
+   944→      if (s.totalSpins !== undefined) setTotalSpins(s.totalSpins as number);
+   945→      if (s.winRate !== undefined) setWinRate(s.winRate as number);
+   946→      if (s.score !== undefined) setScore(s.score as number);
+   947→      if (s.entropy) {
+   948→        const ent = s.entropy as Record<string, unknown>;
+   949→        setEntropyScore((ent.recentEntropy as number) ?? 1.585);
+   950→        setSignalQuality(1 - ((ent.recentEntropy as number) ?? 1.585) / 1.585);
+   951→      }
+   952→      if (s.anomaly) {
+   953→        setAnomalyDetected((s.anomaly as Record<string, unknown>).isAnomaly as boolean ?? false);
+   954→      }
+   955→      if (s.oscillation) {
+   956→        setOscillationDetected((s.oscillation as Record<string, unknown>).detected as boolean ?? false);
+   957→      }
+   958→      if (s.chiSquare) {
+   959→        setChiSquareSignificant((s.chiSquare as Record<string, unknown>).isSignificant as boolean ?? false);
+   960→      }
+   961→      if (s.bayesian) {
+   962→        setBayesianEvidence((s.bayesian as Record<string, unknown>).evidenceCount as number ?? 0);
+   963→      }
+   964→      if (s.metaLearner) {
+   965→        setMetaBestSystem((s.metaLearner as Record<string, unknown>).bestSubsystem as string ?? 'combined');
+   966→      }
+   967→    }
+   968→
+   969→    // Learning insights
+   970→    if (data.learningInsights) {
+   971→      setLearningInsights(data.learningInsights as LearningInsights);
+   972→    }
+   973→
+   974→    // Persistent stats
+   975→    if (data.persistentStats) {
+   976→      setPersistentStats(data.persistentStats as PersistentStats);
+   977→    }
+   978→
+   979→    // Historical spins loaded (cross-session learning)
+   980→    if (data.historicalSpinsLoaded !== undefined) {
+   981→      setHistoricalSpinsLoaded(data.historicalSpinsLoaded as number);
+   982→    }
+   983→
+   984→    // Auto-train status
+   985→    if (data.autoTrainStatus) {
+   986→      setAutoTrainStatus(data.autoTrainStatus as typeof autoTrainStatus);
+   987→    }
+   988→
+   989→    // ===== FINAL PREDICTION color history tracking =====
+   990→    // ===== RELOAD DETECTION =====
+   991→    // If there's NO previousResult, this is a reload (getState/loadHistory/page refresh),
+   992→    // NOT a live spin. In that case, reset finalPredictionColorHistory from the DB's
+   993→    // predictedColor field (AI Combined color — a close proxy for the Final Prediction).
+   994→    // This ensures the Auto-Click History bar shows accurate +/- for historical entries
+   995→    // instead of all 0s.
+   996→    if (!data.previousResult && data.history) {
+   997→      const h = data.history as ApiHistoryEntry[];
+   998→      setFinalPredictionColorHistory(h.map(e => e.predictedColor ?? null));
+   999→      if (h.length > 0) {
+  1000→        lastScoredUniqueIdRef.current = h[h.length - 1].uniqueId;
+  1001→      }
+  1002→    }
+  1003→
+  1004→    // ===== LIVE SPIN: Final Prediction color history tracking =====
+  1005→    // Only for live spins (data.previousResult present). Records the Final Prediction
+  1006→    // color that was DISPLAYED before this spin arrived (P1).
+  1007→    // IMPORTANT: Use the DB's predictedColor (the AI Combined color that was saved for
+  1008→    // this entry) — this is the SAME value used by the reload path, so live spins and
+  1009→    // reloads produce IDENTICAL +/- values. No more mismatch between live and refresh.
+  1010→    if (data.previousResult) {
+  1011→      const histAll = (data.history as ApiHistoryEntry[] | undefined) ?? [];
+  1012→      const latestEntryAll = histAll.length > 0 ? histAll[histAll.length - 1] : null;
+  1013→      const latestUidAll = latestEntryAll?.uniqueId ?? null;
+  1014→      if (latestUidAll !== null && latestUidAll !== lastScoredUniqueIdRef.current) {
+  1015→        lastScoredUniqueIdRef.current = latestUidAll;
+  1016→        // Use the saved predictedColor (AI Combined) — same as reload path
+  1017→        const predColor = latestEntryAll?.predictedColor ?? prevFinalPredictionRef.current ?? null;
+  1018→        setFinalPredictionColorHistory(prev => [...prev, predColor]);
+  1019→      }
+  1020→    }
+  1021→
+  1022→    // Previous result — use P1 colors (the prediction that was evaluated)
+  1023→    if (data.previousResult) {
+  1024→      const pr = data.previousResult as Record<string, unknown>;
+  1025→      const prevNumber = (pr.previousNumber as number) ?? 0;
+  1026→      const prevColor = getColor(prevNumber);
+  1027→      const prevBettable = getBettableColor(prevNumber);
+  1028→      const p1Colors = data.prevPredictionColors
+  1029→        ? {
+  1030→            s1: (data.prevPredictionColors as Record<string, Color | null>).system1,
+  1031→            s2: (data.prevPredictionColors as Record<string, Color | null>).system2,
+  1032→            s3: (data.prevPredictionColors as Record<string, Color | null>).system3,
+  1033→            combined: (data.prevPredictionColors as Record<string, Color | null>).combined,
+  1034→          }
+  1035→        : data.prediction
+  1036→          ? {
+  1037→              s1: (data.prediction as SystemPrediction).system1?.color ?? null,
+  1038→              s2: (data.prediction as SystemPrediction).system2?.color ?? null,
+  1039→              s3: (data.prediction as SystemPrediction).system3?.color ?? null,
+  1040→              combined: (data.prediction as SystemPrediction).combined?.color ?? null,
+  1041→            }
+  1042→          : { s1: null as Color | null, s2: null as Color | null, s3: null as Color | null, combined: null as Color | null };
+  1043→      setPreviousResult({
+  1044→        system1: prevBettable !== null && p1Colors.s1 === prevBettable,
+  1045→        system2: prevBettable !== null && p1Colors.s2 === prevBettable,
+  1046→        system3: prevBettable !== null && p1Colors.s3 === prevBettable,
+  1047→        combined: prevBettable !== null && p1Colors.combined === prevBettable,
+  1048→        previousNumber: prevNumber,
+  1049→        previousColor: prevColor,
+  1050→      });
+  1051→
+  1052→      // ===== FINAL PREDICTION result tracking (sticky panel) =====
+  1053→      // prevFinalPredictionRef holds P1's final-prediction color. Compare to actual.
+  1054→      const hist = (data.history as ApiHistoryEntry[] | undefined) ?? [];
+  1055→      const latestEntry = hist.length > 0 ? hist[hist.length - 1] : null;
+  1056→      const latestUid = latestEntry?.uniqueId ?? null;
+  1057→      if (latestUid !== null) {
+  1058→        const predColor = prevFinalPredictionRef.current;
+  1059→        if (predColor) {
+  1060→          const isWin = prevBettable !== null && predColor === prevBettable;
+  1061→          setFinalResult({ isWin, actualColor: prevColor, predictedColor: predColor });
+  1062→          setFinalStats(prev => {
+  1063→            const wins = prev.wins + (isWin ? 1 : 0);
+  1064→            const losses = prev.losses + (isWin ? 0 : 1);
+  1065→            const streak = isWin ? prev.streak + 1 : 0;
+  1066→            const bestStreak = Math.max(prev.bestStreak, streak);
+  1067→            return { wins, losses, streak, bestStreak };
+  1068→          });
+  1069→        }
+  1070→      }
+  1071→
+  1072→      if (pr.isWin) {
+  1073→        setResultFlash('win');
+  1074→        setTimeout(() => setResultFlash(null), 1500);
+  1075→      } else {
+  1076→        setResultFlash('loss');
+  1077→        setTimeout(() => setResultFlash(null), 1500);
+  1078→      }
+  1079→    }
+  1080→
+  1081→    // Compute per-system stats from history
+  1082→    if (data.history && Array.isArray(data.history) && data.history.length > 0) {
+  1083→      const h = data.history as ApiHistoryEntry[];
+  1084→      const computeSys = (getWin: (e: ApiHistoryEntry) => boolean | undefined): SystemStats => {
+  1085→        const evaluated = h.filter(e => e.result === 'WIN' || e.result === 'MISS');
+  1086→        const total = evaluated.length;
+  1087→        const correct = evaluated.filter(e => {
+  1088→          const sysWin = getWin(e);
+  1089→          return sysWin !== undefined ? sysWin : e.isWin;
+  1090→        }).length;
+  1091→        let bestStreak = 0;
+  1092→        let current = 0;
+  1093→        for (const e of [...evaluated].reverse()) {
+  1094→          const sysWin = getWin(e);
+  1095→          const won = sysWin !== undefined ? sysWin : e.isWin;
+  1096→          if (won) { current++; bestStreak = Math.max(bestStreak, current); }
+  1097→          else { current = 0; }
+  1098→        }
+  1099→        const streak = current;
+  1100→        return { total, correct, streak, bestStreak };
+  1101→      };
+  1102→      setStats({
+  1103→        system1: computeSys(e => e.system1Win),
+  1104→        system2: computeSys(e => e.system2Win),
+  1105→        system3: computeSys(e => e.system3Win),
+  1106→        combined: computeSys(e => e.combinedWin),
+  1107→      });
+  1108→      const wins = h.filter(e => e.isWin).length;
+  1109→      const total = h.filter(e => e.result === 'WIN' || e.result === 'MISS').length;
+  1110→      setWinRate(total > 0 ? wins / total : 0);
+  1111→    }
+  1112→  }, []);
+  1113→
+  1114→
+  1115→  // Load settings, DB health, and engine state on mount
+  1116→  useEffect(() => {
+  1117→    const loadSettings = async () => {
+  1118→      try {
+  1119→        const res = await fetch('/api/roulette', {
+  1120→          method: 'POST',
+  1121→          headers: { 'Content-Type': 'application/json' },
+  1122→          body: JSON.stringify({ action: 'getSettings' }),
+  1123→        });
+  1124→        const data = await safeJson(res);
+  1125→        if (data.success && data.settings) {
+  1126→          setXgboostServerUrl(data.settings.xgboostServerUrl || '');
+  1127→          setXgboostEnabled(data.settings.xgboostEnabled || false);
+  1128→          if (data.xgboostStatus) setXgboostStatus(data.xgboostStatus);
+  1129→        }
+  1130→      } catch (err) {
+  1131→        console.error('Failed to load settings:', err);
+  1132→      }
+  1133→    };
+  1134→
+  1135→    const checkDbHealth = async () => {
+  1136→      try {
+  1137→        const res = await fetch('/api/roulette', {
+  1138→          method: 'POST',
+  1139→          headers: { 'Content-Type': 'application/json' },
+  1140→          body: JSON.stringify({ action: 'verifyDatabase' }),
+  1141→        });
+  1142→        const data = await safeJson(res);
+  1143→        if (data.success && data.health) {
+  1144→          setDbHealth(data.health);
+  1145→        }
+  1146→      } catch (err) {
+  1147→        console.error('DB health check failed:', err);
+  1148→      }
+  1149→    };
+  1150→
+  1151→    // BUG FIX: Load engine state on mount so UI isn't empty after page refresh.
+  1152→    const loadEngineState = async () => {
+  1153→      try {
+  1154→        const res = await fetch('/api/roulette', {
+  1155→          method: 'POST',
+  1156→          headers: { 'Content-Type': 'application/json' },
+  1157→          body: JSON.stringify({ action: 'getState', sessionId }),
+  1158→        });
+  1159→        const data = await safeJson(res);
+  1160→        if (data.spins || data.totalSpins > 0) {
+  1161→          applyApiState(data);
+  1162→        }
+  1163→      } catch (err) {
+  1164→        console.error('Failed to load engine state on mount:', err);
+  1165→      }
+  1166→    };
+  1167→
+  1168→    loadSettings();
+  1169→    checkDbHealth();
+  1170→    loadEngineState();
+  1171→    // Auto-load saved ranges + delete secrets so they persist across refresh
+  1172→    refreshSavedRanges();
+  1173→    refreshDeleteSecrets();
+  1174→  }, [sessionId, applyApiState, refreshSavedRanges, refreshDeleteSecrets]);
+  1175→
+  1176→  // ---- API Call ----
+  1177→  const apiCall = useCallback(async (body: Record<string, unknown>) => {
+  1178→    setLoading(true);
+  1179→    try {
+  1180→      const res = await fetch('/api/roulette', {
+  1181→        method: 'POST',
+  1182→        headers: { 'Content-Type': 'application/json' },
+  1183→        body: JSON.stringify({ ...body, sessionId }),
+  1184→      });
+  1185→      const data = await safeJson(res);
+  1186→      if (data.success || data.spins) {
+  1187→        // Update all state using shared helper
+  1188→        applyApiState(data);
+  1189→      }
+  1190→      return data;
+  1191→    } catch (err) {
+  1192→      console.error('API error:', err);
+  1193→      return null;
+  1194→    } finally {
+  1195→      setLoading(false);
+  1196→    }
+  1197→  }, [sessionId, applyApiState]);
+  1198→
+  1199→  // ---- Actions ----
+  1200→  const addSpin = useCallback((num: number) => {
+  1201→    setLastAddedNumber(num);
+  1202→    apiCall({ action: 'addSpin', number: num });
+  1203→  }, [apiCall]);
+  1204→
+  1205→  const addBulkSpins = useCallback(() => {
+  1206→    const nums = bulkInput.split(/[\n,\s]+/).map(s => parseInt(s.trim())).filter(n => !isNaN(n) && n >= 0 && n <= 36);
+  1207→    if (nums.length === 0) return;
+  1208→    // Start sequential auto-play with these numbers
+  1209→    setBulkAutoPlayQueue(nums);
+  1210→    setBulkAutoPlayProgress({ current: 0, total: nums.length });
+  1211→    setIsBulkAutoPlaying(true);
+  1212→    setIsBulkRunning(true);
+  1213→  }, [bulkInput]);
+  1214→
+  1215→  const undo = useCallback(() => {
+  1216→    apiCall({ action: 'undo' }).then(() => setPreviousResult(null));
+  1217→  }, [apiCall]);
+  1218→
+  1219→  const stopBulkAutoPlay = useCallback(() => {
+  1220→    setIsBulkAutoPlaying(false);
+  1221→    setIsBulkRunning(false);
+  1222→    setBulkAutoPlayQueue([]);
+  1223→    setBulkAutoPlayProgress({ current: 0, total: 0 });
+  1224→  }, []);
+  1225→
+  1226→  const clearAll = useCallback(() => {
+  1227→    // Stop auto play if running
+  1228→    autoPlayActiveRef.current = false;
+  1229→    setIsAutoPlaying(false);
+  1230→    // Stop bulk auto play if running
+  1231→    stopBulkAutoPlay();
+  1232→    apiCall({ action: 'clear' }).then(() => {
+  1233→      setSpins([]); setHistory([]); setPrediction(null);
+  1234→      setPreviousResult(null); setTotalSpins(0); setWinRate(0);
+  1235→      setScore(0); setLastAddedNumber(null); setMetaInfo(null); setBetAction('WAIT');
+  1236→      setColorDistribution({ red: 0, black: 0, green: 0 });
+  1237→      setFinalResult(null);
+  1238→      setFinalStats({ wins: 0, losses: 0, streak: 0, bestStreak: 0 });
+  1239→      setFinalPredictionColorHistory([]);
+  1240→      prevFinalPredictionRef.current = null;
+  1241→      lastScoredUniqueIdRef.current = null;
+  1242→      setRecentWinRate(0); setEntropyScore(1.585);
+  1243→      setSignalQuality(0.5); setAnomalyDetected(false);
+  1244→      setOscillationDetected(false); setChiSquareSignificant(false);
+  1245→      setBayesianEvidence(0); setMetaBestSystem('combined');
+  1246→      setLearningInsights(null);
+  1247→      setStats({
+  1248→        system1: { total: 0, correct: 0, streak: 0, bestStreak: 0 },
+  1249→        system2: { total: 0, correct: 0, streak: 0, bestStreak: 0 },
+  1250→        system3: { total: 0, correct: 0, streak: 0, bestStreak: 0 },
+  1251→        combined: { total: 0, correct: 0, streak: 0, bestStreak: 0 },
+  1252→      });
+  1253→    });
+  1254→  }, [apiCall]);
+  1255→
+  1256→  // ---- XGBoost Settings Actions ----
+  1257→  const testConnection = useCallback(async () => {
+  1258→    setTestingConnection(true);
+  1259→    try {
+  1260→      const res = await fetch('/api/roulette', {
+  1261→        method: 'POST',
+  1262→        headers: { 'Content-Type': 'application/json' },
+  1263→        body: JSON.stringify({ action: 'testXGBoostConnection' }),
+  1264→      });
+  1265→      const data = await safeJson(res);
+  1266→      setXgboostStatus(data.status || null);
+  1267→    } catch {
+  1268→      setXgboostStatus(null);
+  1269→    } finally {
+  1270→      setTestingConnection(false);
+  1271→    }
+  1272→  }, []);
+  1273→
+  1274→  const saveSettings = useCallback(async () => {
+  1275→    try {
+  1276→      const res = await fetch('/api/roulette', {
+  1277→        method: 'POST',
+  1278→        headers: { 'Content-Type': 'application/json' },
+  1279→        body: JSON.stringify({ action: 'saveSettings' }),
+  1280→      });
+  1281→      const data = await safeJson(res);
+  1282→      if (data.connectionStatus) setXgboostStatus(data.connectionStatus);
+  1283→    } catch (err) {
+  1284→      console.error('Save settings error:', err);
+  1285→    }
+  1286→  }, []);
+  1287→
+  1288→  const loadHistory = useCallback(async () => {
+  1289→    setLoadingHistory(true);
+  1290→    setLoadHistoryResult(null);
+  1291→    try {
+  1292→      const res = await fetch('/api/roulette', {
+  1293→        method: 'POST',
+  1294→        headers: { 'Content-Type': 'application/json' },
+  1295→        body: JSON.stringify({ action: 'loadHistory', sessionId }),
+  1296→      });
+  1297→      const data = await safeJson(res);
+  1298→      if (data.success) {
+  1299→        // BUG FIX: Apply ALL state updates from the API response, not just spinsLoaded/persistentStats
+  1300→        // This was the primary cause of "history shows differently after refresh"
+  1301→        applyApiState(data);
+  1302→        setLoadHistoryResult({ success: true, spinsLoaded: data.spinsLoaded ?? data.historicalSpinsLoaded ?? 0 });
+  1303→      } else {
+  1304→        setLoadHistoryResult({ success: false, error: data.error || 'Failed to load history' });
+  1305→      }
+  1306→    } catch (err) {
+  1307→      setLoadHistoryResult({ success: false, error: String(err) });
+  1308→    } finally {
+  1309→      setLoadingHistory(false);
+  1310→    }
+  1311→  }, [sessionId, applyApiState]);
+  1312→
+  1313→  // ===== Data Management: delete spins between two dates (inclusive) =====
+  1314→  // NEVER runs on refresh — only triggered explicitly by the user clicking
+  1315→  // the "Delete Data" button in the Settings tab. Reloads engine state after.
+  1316→  const handleDeleteDataByDateRange = useCallback(async () => {
+  1317→    if (!deleteStartDate || !deleteEndDate) {
+  1318→      setDeleteResult({ type: 'error', text: 'অনুগ্রহ করে শুরু ও শেষ তারিখ দুটোই দিন' });
+  1319→      return;
+  1320→    }
+  1321→    if (deleteStartDate > deleteEndDate) {
+  1322→      setDeleteResult({ type: 'error', text: 'শুরুর তারিখ শেষের তারিখের চেয়ে আগে হতে হবে' });
+  1323→      return;
+  1324→    }
+  1325→    setDeletingData(true);
+  1326→    setDeleteConfirmOpen(false);
+  1327→    setDeleteResult(null);
+  1328→    try {
+  1329→      const res = await fetch('/api/roulette', {
+  1330→        method: 'POST',
+  1331→        headers: { 'Content-Type': 'application/json' },
+  1332→        body: JSON.stringify({
+  1333→          action: 'deleteDataByDateRange',
+  1334→          sessionId,
+  1335→          startDate: deleteStartDate,
+  1336→          endDate: deleteEndDate,
+  1337→        }),
+  1338→      });
+  1339→      const data = await safeJson(res);
+  1340→      if (data.success) {
+  1341→        const d = data.deleted || {};
+  1342→        setDeleteResult({
+  1343→          type: 'success',
+  1344→          text: `✓ সফল! ${deleteStartDate} থেকে ${deleteEndDate} পর্যন্ত — ${d.spinsDeleted || 0} spin, ${d.predictionsDeleted || 0} prediction, ${d.predictionHistoryDeleted || 0} history, ${d.patternMemoryDeleted || 0} pattern, ${d.missPatternDeleted || 0} miss মুছে ফেলা হয়েছে।`,
+  1345→        });
+  1346→        // Apply refreshed engine state so the UI matches the reduced dataset
+  1347→        if (data.stats) applyApiState(data);
+  1348→        else loadHistory();
+  1349→      } else {
+  1350→        setDeleteResult({ type: 'error', text: `✗ ${data.error || 'মুছতে সমস্যা হয়েছে'}` });
+  1351→      }
+  1352→    } catch (err) {
+  1353→      setDeleteResult({ type: 'error', text: `✗ ${String(err)}` });
+  1354→    } finally {
+  1355→      setDeletingData(false);
+  1356→    }
+  1357→  }, [deleteStartDate, deleteEndDate, sessionId, applyApiState, loadHistory]);
+  1358→
+  1359→  // ===== Load the 100+ AI systems registry =====
+  1360→  const loadAISystems = useCallback(async () => {
+  1361→    setAiSystemsLoading(true);
+  1362→    try {
+  1363→      const res = await fetch('/api/roulette', {
+  1364→        method: 'POST',
+  1365→        headers: { 'Content-Type': 'application/json' },
+  1366→        body: JSON.stringify({ action: 'getAISystems', sessionId }),
+  1367→      });
+  1368→      const data = await safeJson(res);
+  1369→      if (data.success && Array.isArray(data.systems)) {
+  1370→        setAiSystems(data.systems as AISystemEntry[]);
+  1371→      }
+  1372→    } catch {
+  1373→      /* non-critical */
+  1374→    } finally {
+  1375→      setAiSystemsLoading(false);
+  1376→    }
+  1377→  }, [sessionId]);
+  1378→
+  1379→  const setupDatabase = useCallback(async () => {
+  1380→    setLoadingSetupDb(true);
+  1381→    setSetupDbResult(null);
+  1382→    try {
+  1383→      const res = await fetch('/api/roulette', {
+  1384→        method: 'POST',
+  1385→        headers: { 'Content-Type': 'application/json' },
+  1386→        body: JSON.stringify({ action: 'setupDatabase' }),
+  1387→      });
+  1388→      const data = await safeJson(res);
+  1389→      setSetupDbResult({
+  1390→        success: data.success,
+  1391→        message: data.message,
+  1392→        error: data.error,
+  1393→        missingTables: data.missingTables,
+  1394→        hint: data.hint,
+  1395→      });
+  1396→      // If setup was successful, auto-reload history
+  1397→      if (data.success && data.createdTables) {
+  1398→        setTimeout(() => loadHistory(), 500);
+  1399→      }
+  1400→    } catch (err) {
+  1401→      setSetupDbResult({ success: false, error: String(err) });
+  1402→    } finally {
+  1403→      setLoadingSetupDb(false);
+  1404→    }
+  1405→  }, [loadHistory]);
+  1406→
+  1407→  const runSimulation = useCallback(async (numSpins: number = 10000) => {
+  1408→    setSimulationRunning(true);
+  1409→    setSimulationResult(null);
+  1410→    try {
+  1411→      const res = await fetch('/api/roulette', {
+  1412→        method: 'POST',
+  1413→        headers: { 'Content-Type': 'application/json' },
+  1414→        body: JSON.stringify({ action: 'runSimulation', numSpins }),
+  1415→      });
+  1416→      const data = await safeJson(res);
+  1417→      if (data.success) {
+  1418→        setSimulationResult({ learningOn: data.learningOn, learningOff: data.learningOff });
+  1419→      }
+  1420→    } catch (err) {
+  1421→      console.error('Simulation error:', err);
+  1422→    } finally {
+  1423→      setSimulationRunning(false);
+  1424→    }
+  1425→  }, []);
+  1426→
+  1427→  const fetchAdaptiveMetrics = useCallback(async () => {
+  1428→    try {
+  1429→      const res = await fetch('/api/roulette', {
+  1430→        method: 'POST',
+  1431→        headers: { 'Content-Type': 'application/json' },
+  1432→        body: JSON.stringify({ action: 'getAdaptiveMetrics', sessionId }),
+  1433→      });
+  1434→      const data = await safeJson(res);
+  1435→      if (data.success) {
+  1436→        setAdaptiveMetrics(data.metrics);
+  1437→      }
+  1438→    } catch (err) {
+  1439→      console.error('Adaptive metrics error:', err);
+  1440→    }
+  1441→  }, [sessionId]);
+  1442→
+  1443→  const trainXGBoost = useCallback(async () => {
+  1444→    setXgboostTraining(true);
+  1445→    setXgboostTrainResult(null);
+  1446→    try {
+  1447→      const res = await fetch('/api/roulette', {
+  1448→        method: 'POST',
+  1449→        headers: { 'Content-Type': 'application/json' },
+  1450→        body: JSON.stringify({ action: 'trainXGBoost', trainingSpins: trainingSpinCount }),
+  1451→      });
+  1452→      const data = await safeJson(res);
+  1453→      setXgboostTrainResult(data);
+  1454→      // Refresh status after training
+  1455→      if (data.success) {
+  1456→        const statusRes = await fetch('/api/roulette', {
+  1457→          method: 'POST',
+  1458→          headers: { 'Content-Type': 'application/json' },
+  1459→          body: JSON.stringify({ action: 'testXGBoostConnection' }),
+  1460→        });
+  1461→        const statusData = await statusRes.json();
+  1462→        if (statusData.status) setXgboostStatus(statusData.status);
+  1463→      }
+  1464→    } catch (err) {
+  1465→      setXgboostTrainResult({ success: false, error: String(err) });
+  1466→    } finally {
+  1467→      setXgboostTraining(false);
+  1468→    }
+  1469→  }, [trainingSpinCount]);
+  1470→
+  1471→  // ---- Auto Play (Sequential — one at a time, wait for each to complete) ----
+  1472→  const autoPlayActiveRef = useRef(false);
+  1473→  const autoPlayDelayRef = useRef(autoPlayDelay);
+  1474→  autoPlayDelayRef.current = autoPlayDelay;
+  1475→  // Counter to trigger re-renders for the auto-play loop
+  1476→  const [autoPlayTick, setAutoPlayTick] = useState(0);
+  1477→
+  1478→  const toggleAutoPlay = useCallback(() => {
+  1479→    if (isAutoPlaying) {
+  1480→      autoPlayActiveRef.current = false;
+  1481→      setIsAutoPlaying(false);
+  1482→    } else {
+  1483→      autoPlayActiveRef.current = true;
+  1484→      setIsAutoPlaying(true);
+  1485→      setAutoPlayTick(1); // kick-start the loop
+  1486→    }
+  1487→  }, [isAutoPlaying]);
+  1488→
+  1489→  // Sequential auto-play loop: fires one spin, waits for API to return, then schedules next
+  1490→  useEffect(() => {
+  1491→    if (!isAutoPlaying || !autoPlayActiveRef.current) return;
+  1492→
+  1493→    const timeout = setTimeout(() => {
+  1494→      if (!autoPlayActiveRef.current) return;
+  1495→      const randomNum = Math.floor(Math.random() * 37);
+  1496→      // Sequential: wait for apiCall to resolve before scheduling next
+  1497→      apiCall({ action: 'addSpin', number: randomNum }).finally(() => {
+  1498→        // Schedule next only if auto-play is still active
+  1499→        if (autoPlayActiveRef.current) {
+
+[showing lines 700-1499 of 4848; use offset=1500 with limit to continue reading]

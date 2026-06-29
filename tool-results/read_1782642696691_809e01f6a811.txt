@@ -1,0 +1,452 @@
+  3386→                          </div>
+  3387→                        ) : (
+  3388→                          <p className="text-xs text-rose-400">No blacklist yet</p>
+  3389→                        )}
+  3390→                      </div>
+  3391→                      <div className="bg-emerald-50 rounded-lg p-3">
+  3392→                        <p className="text-[10px] font-bold text-emerald-600 uppercase mb-2">Dozens to BOOST</p>
+  3393→                        {learningInsights.dozenBoost.length > 0 ? (
+  3394→                          <div className="flex gap-2">
+  3395→                            {learningInsights.dozenBoost.map(d => (
+  3396→                              <span key={d} className="px-3 py-1.5 rounded-lg bg-emerald-200 text-emerald-800 text-sm font-bold">D{d}</span>
+  3397→                            ))}
+  3398→                          </div>
+  3399→                        ) : (
+  3400→                          <p className="text-xs text-emerald-400">No boost yet</p>
+  3401→                        )}
+  3402→                      </div>
+  3403→                    </div>
+  3404→
+  3405→                    {/* Confidence Adjustment */}
+  3406→                    <div className="bg-gray-50 rounded-lg p-3">
+  3407→                      <div className="flex items-center justify-between">
+  3408→                        <span className="text-xs text-gray-600 font-medium">Confidence Adjustment</span>
+  3409→                        <span className={`text-sm font-bold ${learningInsights.confidenceAdjustment < 0 ? 'text-rose-600' : learningInsights.confidenceAdjustment > 0 ? 'text-emerald-600' : 'text-gray-600'}`}>
+  3410→                          {learningInsights.confidenceAdjustment > 0 ? '+' : ''}{(learningInsights.confidenceAdjustment * 100).toFixed(0)}%
+  3411→                        </span>
+  3412→                      </div>
+  3413→                      <p className="text-[10px] text-gray-500 mt-1">
+  3414→                        {learningInsights.confidenceAdjustment < -0.05 ? 'Losing streak — AI is being more cautious' : learningInsights.confidenceAdjustment > 0.05 ? 'Winning trend — AI confidence boosted' : 'Normal confidence levels'}
+  3415→                      </p>
+  3416→                    </div>
+  3417→
+  3418→                    {/* Prevention Rules */}
+  3419→                    {learningInsights.preventionRules.length > 0 && (
+  3420→                      <div className="bg-orange-50 rounded-lg p-3">
+  3421→                        <p className="text-[10px] font-bold text-orange-600 uppercase mb-2">Active Prevention Rules</p>
+  3422→                        <div className="space-y-2">
+  3423→                          {learningInsights.preventionRules.map((rule, idx) => (
+  3424→                            <div key={idx} className="bg-white rounded-md p-2 text-xs">
+  3425→                              <div className="flex items-center justify-between mb-1">
+  3426→                                <span className="font-medium text-orange-700">Rule #{idx + 1}</span>
+  3427→                                <Badge className="text-[9px] bg-orange-100 text-orange-700">{(rule.confidence * 100).toFixed(0)}% conf</Badge>
+  3428→                              </div>
+  3429→                              <p className="text-[10px] text-gray-600">IF: {rule.condition}</p>
+  3430→                              <p className="text-[10px] text-orange-700 font-medium">THEN: {rule.action}</p>
+  3431→                            </div>
+  3432→                          ))}
+  3433→                        </div>
+  3434→                      </div>
+  3435→                    )}
+  3436→
+  3437→                    {/* Stats summary */}
+  3438→                    <div className="flex gap-3 text-center">
+  3439→                      <div className="flex-1 bg-purple-50 rounded-lg p-2">
+  3440→                        <p className="text-lg font-bold text-purple-700">{learningInsights.totalPatterns}</p>
+  3441→                        <p className="text-[10px] text-purple-600">Patterns</p>
+  3442→                      </div>
+  3443→                      <div className="flex-1 bg-orange-50 rounded-lg p-2">
+  3444→                        <p className="text-lg font-bold text-orange-700">{learningInsights.totalMissPatterns}</p>
+  3445→                        <p className="text-[10px] text-orange-600">Miss Types</p>
+  3446→                      </div>
+  3447→                      <div className="flex-1 bg-blue-50 rounded-lg p-2">
+  3448→                        <p className="text-lg font-bold text-blue-700">{learningInsights.preventionRules.length}</p>
+  3449→                        <p className="text-[10px] text-blue-600">Rules</p>
+  3450→                      </div>
+  3451→                    </div>
+  3452→                  </>
+  3453→                ) : (
+  3454→                  <div className="text-center py-4 text-gray-400 text-sm">
+  3455→                    Enter numbers to start learning from patterns
+  3456→                  </div>
+  3457→                )}
+  3458→              </CardContent>
+  3459→            </Card>
+  3460→
+  3461→            {/* How It Works */}
+  3462→            <Card className="border-gray-200 shadow-sm">
+  3463→              <CardHeader className="pb-2 pt-4 px-4">
+  3464→                <CardTitle className="text-sm flex items-center gap-2">
+  3465→                  <BookOpen className="w-4 h-4 text-gray-600" />
+  3466→                  How Learning Works
+  3467→                </CardTitle>
+  3468→              </CardHeader>
+  3469→              <CardContent className="px-4 pb-4">
+  3470→                <div className="space-y-2 text-xs text-gray-600">
+  3471→                  <div className="flex gap-2 items-start">
+  3472→                    <span className="bg-emerald-100 text-emerald-700 rounded-full w-5 h-5 flex items-center justify-center text-[10px] font-bold shrink-0">1</span>
+  3473→                    <p><strong>Save</strong> — Each spin & prediction permanently saved to Supabase cloud database</p>
+  3474→                  </div>
+  3475→                  <div className="flex gap-2 items-start">
+  3476→                    <span className="bg-amber-100 text-amber-700 rounded-full w-5 h-5 flex items-center justify-center text-[10px] font-bold shrink-0">2</span>
+  3477→                    <p><strong>Track</strong> — When prediction MISS, AI records: which context, which pattern, why it failed</p>
+  3478→                  </div>
+  3479→                  <div className="flex gap-2 items-start">
+  3480→                    <span className="bg-orange-100 text-orange-700 rounded-full w-5 h-5 flex items-center justify-center text-[10px] font-bold shrink-0">3</span>
+  3481→                    <p><strong>Analyze</strong> — Miss patterns analyzed to generate Prevention Rules</p>
+  3482→                  </div>
+  3483→                  <div className="flex gap-2 items-start">
+  3484→                    <span className="bg-rose-100 text-rose-700 rounded-full w-5 h-5 flex items-center justify-center text-[10px] font-bold shrink-0">4</span>
+  3485→                    <p><strong>Prevent</strong> — Same context again? AI knows which dozens to AVOID and BOOST</p>
+  3486→                  </div>
+  3487→                  <div className="flex gap-2 items-start">
+  3488→                    <span className="bg-purple-100 text-purple-700 rounded-full w-5 h-5 flex items-center justify-center text-[10px] font-bold shrink-0">5</span>
+  3489→                    <p><strong>Persist</strong> — Server restart or new session? Database remembers everything</p>
+  3490→                  </div>
+  3491→                </div>
+  3492→              </CardContent>
+  3493→            </Card>
+  3494→          </TabsContent>
+  3495→
+  3496→          {/* ---- SETTINGS TAB ---- */}
+  3497→          <TabsContent value="settings" className="space-y-4">
+  3498→            {/* Data Management — date-range delete */}
+  3499→            <Card className="border-rose-200 shadow-sm">
+  3500→              <CardHeader className="pb-2 pt-4 px-4">
+  3501→                <CardTitle className="text-sm flex items-center gap-2">
+  3502→                  <Trash2 className="w-4 h-4 text-rose-600" />
+  3503→                  Data Management (তারিখ অনুযায়ী মুছুন)
+  3504→                  <Badge className="text-[10px] bg-rose-100 text-rose-700 border border-rose-300 ml-auto">
+  3505→                    SQLite
+  3506→                  </Badge>
+  3507→                </CardTitle>
+  3508→                <CardDescription className="text-xs">
+  3509→                  নির্দিষ্ট তারিখের ব্যবধানের সব data (spin, prediction, history, pattern, miss) মুছে ফেলুন। <strong>Refresh-এ data মুছবে না</strong> — শুধু এই বোতাম থেকেই।
+  3510→                </CardDescription>
+  3511→              </CardHeader>
+  3512→              <CardContent className="px-4 pb-4 space-y-3">
+  3513→                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+  3514→                  <div className="space-y-1.5">
+  3515→                    <Label htmlFor="del-start" className="text-xs font-medium text-rose-700">শুরুর তারিখ (From)</Label>
+  3516→                    <Input
+  3517→                      id="del-start"
+  3518→                      type="date"
+  3519→                      value={deleteStartDate}
+  3520→                      onChange={(e) => setDeleteStartDate(e.target.value)}
+  3521→                      className="text-sm"
+  3522→                      disabled={deletingData}
+  3523→                    />
+  3524→                  </div>
+  3525→                  <div className="space-y-1.5">
+  3526→                    <Label htmlFor="del-end" className="text-xs font-medium text-rose-700">শেষ তারিখ (To)</Label>
+  3527→                    <Input
+  3528→                      id="del-end"
+  3529→                      type="date"
+  3530→                      value={deleteEndDate}
+  3531→                      onChange={(e) => setDeleteEndDate(e.target.value)}
+  3532→                      className="text-sm"
+  3533→                      disabled={deletingData}
+  3534→                    />
+  3535→                  </div>
+  3536→                </div>
+  3537→
+  3538→                {deleteResult && (
+  3539→                  <Alert className={deleteResult.type === 'success' ? 'border-emerald-300 bg-emerald-50' : 'border-rose-300 bg-rose-50'}>
+  3540→                    <AlertCircle className="w-4 h-4" />
+  3541→                    <AlertDescription className="text-xs">{deleteResult.text}</AlertDescription>
+  3542→                  </Alert>
+  3543→                )}
+  3544→
+  3545→                {!deleteConfirmOpen ? (
+  3546→                  <Button
+  3547→                    onClick={() => {
+  3548→                      if (!deleteStartDate || !deleteEndDate) {
+  3549→                        setDeleteResult({ type: 'error', text: 'অনুগ্রহ করে শুরু ও শেষ তারিখ দিন' });
+  3550→                        return;
+  3551→                      }
+  3552→                      if (deleteStartDate > deleteEndDate) {
+  3553→                        setDeleteResult({ type: 'error', text: 'শুরুর তারিখ শেষের তারিখের আগে হতে হবে' });
+  3554→                        return;
+  3555→                      }
+  3556→                      setDeleteConfirmOpen(true);
+  3557→                    }}
+  3558→                    disabled={deletingData || !deleteStartDate || !deleteEndDate}
+  3559→                    className="w-full bg-rose-600 hover:bg-rose-700 text-white"
+  3560→                    size="sm"
+  3561→                  >
+  3562→                    <Trash2 className="w-3.5 h-3.5 mr-1.5" />
+  3563→                    {deletingData ? 'মুছে ফেলা হচ্ছে...' : 'এই তারিখের data মুছুন'}
+  3564→                  </Button>
+  3565→                ) : (
+  3566→                  <div className="space-y-2 p-3 bg-rose-50 border border-rose-300 rounded-lg">
+  3567→                    <p className="text-xs font-medium text-rose-800">
+  3568→                      ⚠️ নিশ্চিত করুন: <strong>{deleteStartDate}</strong> থেকে <strong>{deleteEndDate}</strong> পর্যন্ত সব spin/prediction/history স্থায়ীভাবে মুছে যাবে। এটা ফেরানো যাবে না।
+  3569→                    </p>
+  3570→                    <div className="flex gap-2">
+  3571→                      <Button
+  3572→                        onClick={handleDeleteDataByDateRange}
+  3573→                        disabled={deletingData}
+  3574→                        className="flex-1 bg-rose-600 hover:bg-rose-700 text-white"
+  3575→                        size="sm"
+  3576→                      >
+  3577→                        {deletingData ? (
+  3578→                          <>
+  3579→                            <div className="w-3 h-3 border-2 border-white border-t-transparent rounded-full animate-spin mr-1.5" />
+  3580→                            মুছছি...
+  3581→                          </>
+  3582→                        ) : (
+  3583→                          <>হ্যাঁ, মুছে ফেলো</>
+  3584→                        )}
+  3585→                      </Button>
+  3586→                      <Button
+  3587→                        onClick={() => setDeleteConfirmOpen(false)}
+  3588→                        disabled={deletingData}
+  3589→                        variant="outline"
+  3590→                        size="sm"
+  3591→                        className="flex-1"
+  3592→                      >
+  3593→                        বাতিল
+  3594→                      </Button>
+  3595→                    </div>
+  3596→                  </div>
+  3597→                )}
+  3598→              </CardContent>
+  3599→            </Card>
+  3600→
+  3601→            {/* ===== SAVED RANGES + PERSISTENT DELETE + API SECRETS ===== */}
+  3602→            <Card className="border-purple-200 shadow-sm">
+  3603→              <CardHeader className="pb-2 pt-4 px-4">
+  3604→                <CardTitle className="text-sm flex items-center gap-2">
+  3605→                  <KeyRound className="w-4 h-4 text-purple-600" />
+  3606→                  Saved Date Range + API Delete (Persistent)
+  3607→                  <Button variant="ghost" size="sm" className="ml-auto h-7 text-xs" onClick={() => { refreshSavedRanges(); refreshDeleteSecrets(); }}>
+  3608→                    <RefreshCw className="w-3 h-3 mr-1" /> Load
+  3609→                  </Button>
+  3610→                </CardTitle>
+  3611→                <CardDescription className="text-xs">
+  3612→                  তারিখ সেভ করুন (date-to-date বা date-to-now)। একবার সেভ করলে বারবার range select করতে হবে না — শুধু <strong>Delete</strong> বোতামে ক্লিক করলেই মুছবে। এছাড়া <strong>API secret</strong> তৈরি করে বাইরে থেকেও call করে data মুছতে পারবেন।
+  3613→                </CardDescription>
+  3614→              </CardHeader>
+  3615→              <CardContent className="px-4 pb-4 space-y-4">
+  3616→                {rangeDeleteMsg && (
+  3617→                  <Alert className={`py-2 ${rangeDeleteMsg.type === 'success' ? 'border-green-500 bg-green-50 dark:bg-green-950/20' : rangeDeleteMsg.type === 'error' ? 'border-red-500 bg-red-50 dark:bg-red-950/20' : 'border-purple-500 bg-purple-50 dark:bg-purple-950/20'}`}>
+  3618→                    <AlertDescription className="text-xs">{rangeDeleteMsg.text}</AlertDescription>
+  3619→                  </Alert>
+  3620→                )}
+  3621→
+  3622→                {/* === Save a new date range === */}
+  3623→                <div className="space-y-2 p-3 rounded-lg border border-purple-200 bg-purple-50/40 dark:bg-purple-950/10">
+  3624→                  <p className="text-xs font-semibold text-purple-700 dark:text-purple-300">১. নতুন তারিখ সেভ করুন</p>
+  3625→                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+  3626→                    <div>
+  3627→                      <Label className="text-[10px] text-muted-foreground">Label (ঐচ্ছিক)</Label>
+  3628→                      <Input value={newRangeLabel} onChange={(e) => setNewRangeLabel(e.target.value)} placeholder="যেমন: গত সপ্তাহ" className="h-8 text-xs" />
+  3629→                    </div>
+  3630→                    <div>
+  3631→                      <Label className="text-[10px] text-muted-foreground">From (তারিখ)</Label>
+  3632→                      <Input type="date" value={newRangeStart} onChange={(e) => setNewRangeStart(e.target.value)} className="h-8 text-xs" />
+  3633→                    </div>
+  3634→                    <div>
+  3635→                      <Label className="text-[10px] text-muted-foreground">To (তারিখ বা 'now')</Label>
+  3636→                      <Input type="text" value={newRangeEnd} onChange={(e) => setNewRangeEnd(e.target.value)} placeholder="now বা yyyy-mm-dd" className="h-8 text-xs" />
+  3637→                    </div>
+  3638→                  </div>
+  3639→                  <p className="text-[10px] text-muted-foreground">'now' দিলে যেকোনো সময় Delete ক্লিক করলে সেই মুহূর্ত পর্যন্ত data মুছবে।</p>
+  3640→                  <Button size="sm" onClick={handleSaveRange} className="bg-purple-600 hover:bg-purple-700 text-white">
+  3641→                    <Clipboard className="w-3.5 h-3.5 mr-1.5" /> Save Range
+  3642→                  </Button>
+  3643→                </div>
+  3644→
+  3645→                {/* === Saved ranges list with persistent delete buttons === */}
+  3646→                {savedRanges.length > 0 && (
+  3647→                  <div className="space-y-2">
+  3648→                    <p className="text-xs font-semibold text-purple-700 dark:text-purple-300">২. সেভ করা Range — যেকোনো সময় Delete ক্লিক করুন</p>
+  3649→                    <div className="space-y-1.5 max-h-48 overflow-y-auto custom-scroll pr-1">
+  3650→                      {savedRanges.map((r) => (
+  3651→                        <div key={r.id} className="flex items-center gap-2 p-2 rounded-md border border-purple-200 bg-white dark:bg-gray-900 text-xs">
+  3652→                          <div className="flex-1 min-w-0">
+  3653→                            <p className="font-semibold truncate">{r.label}</p>
+  3654→                            <p className="text-[10px] text-muted-foreground">{r.startDate} → {r.endDate === 'now' ? 'এখন (now)' : r.endDate}</p>
+  3655→                          </div>
+  3656→                          <Button
+  3657→                            size="sm"
+  3658→                            onClick={() => handleDeleteBySavedRange(r.id)}
+  3659→                            disabled={deletingData}
+  3660→                            className="h-7 px-3 text-[10px] bg-rose-600 hover:bg-rose-700 text-white"
+  3661→                          >
+  3662→                            {deletingData ? <><div className="w-3 h-3 border-2 border-white border-t-transparent rounded-full animate-spin mr-1" /> মুছছি...</> : <><Trash2 className="w-3 h-3 mr-1" /> Delete</>}
+  3663→                          </Button>
+  3664→                          <Button variant="ghost" size="sm" className="h-7 px-2 text-[10px] text-muted-foreground" onClick={() => handleDeleteSavedRange(r.id)}>
+  3665→                            <X className="w-3 h-3" />
+  3666→                          </Button>
+  3667→                        </div>
+  3668→                      ))}
+  3669→                    </div>
+  3670→                  </div>
+  3671→                )}
+  3672→
+  3673→                {/* === Generate API secret === */}
+  3674→                <div className="space-y-2 p-3 rounded-lg border border-amber-200 bg-amber-50/40 dark:bg-amber-950/10">
+  3675→                  <p className="text-xs font-semibold text-amber-700 dark:text-amber-300 flex items-center gap-1">
+  3676→                    <KeyRound className="w-3.5 h-3.5" /> ৩. API Secret তৈরি করুন (বাইরে থেকে delete করার জন্য)
+  3677→                  </p>
+  3678→                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+  3679→                    <div>
+  3680→                      <Label className="text-[10px] text-muted-foreground">Label</Label>
+  3681→                      <Input value={secretLabel} onChange={(e) => setSecretLabel(e.target.value)} placeholder="যেমন: Cron job" className="h-8 text-xs" />
+  3682→                    </div>
+  3683→                    <div>
+  3684→                      <Label className="text-[10px] text-muted-foreground">Range (খালি = সব data)</Label>
+  3685→                      <select value={secretRangeId} onChange={(e) => setSecretRangeId(e.target.value)} className="h-8 text-xs w-full rounded-md border border-input bg-background px-2">
+  3686→                        <option value="">⚠️ সব data মুছবে (unlimited)</option>
+  3687→                        {savedRanges.map(r => <option key={r.id} value={r.id}>{r.label} ({r.startDate} → {r.endDate})</option>)}
+  3688→                      </select>
+  3689→                    </div>
+  3690→                    <div>
+  3691→                      <Label className="text-[10px] text-muted-foreground">মেয়াদ (খালি = অনন্তকাল)</Label>
+  3692→                      <Input type="date" value={secretExpiry} onChange={(e) => setSecretExpiry(e.target.value)} className="h-8 text-xs" />
+  3693→                    </div>
+  3694→                  </div>
+  3695→                  <Button size="sm" onClick={handleGenerateSecret} className="bg-amber-600 hover:bg-amber-700 text-white">
+  3696→                    <KeyRound className="w-3.5 h-3.5 mr-1.5" /> Generate Secret
+  3697→                  </Button>
+  3698→                </div>
+  3699→
+  3700→                {/* === Secrets list with full API URL === */}
+  3701→                {deleteSecrets.length > 0 && (
+  3702→                  <div className="space-y-2">
+  3703→                    <p className="text-xs font-semibold text-amber-700 dark:text-amber-300">৪. আপনার API Secrets — এই URL দিয়ে যেকোনো জায়গা থেকে delete করতে পারবেন</p>
+  3704→                    <div className="space-y-2 max-h-64 overflow-y-auto custom-scroll pr-1">
+  3705→                      {deleteSecrets.map((s) => (
+  3706→                        <div key={s.secret} className="p-2.5 rounded-md border border-amber-200 bg-white dark:bg-gray-900 text-xs space-y-1.5">
+  3707→                          <div className="flex items-center gap-2 flex-wrap">
+  3708→                            <span className="font-semibold">{s.label}</span>
+  3709→                            <Badge className="text-[9px] bg-amber-100 text-amber-700 border border-amber-300">{s.rangeId ? 'Range-bound' : '⚠️ UNLIMITED'}</Badge>
+  3710→                            <Badge className="text-[9px] bg-gray-100 text-gray-700 border border-gray-300">{s.expiresAt ? `expires ${new Date(s.expiresAt).toLocaleDateString()}` : 'অনন্তকাল'}</Badge>
+  3711→                            <Badge className="text-[9px] bg-blue-100 text-blue-700 border border-blue-300">{s.uses} use{s.uses !== 1 ? 's' : ''}</Badge>
+  3712→                            <Button variant="ghost" size="sm" className="h-6 px-2 text-[10px] text-red-600 ml-auto" onClick={() => handleDeleteSecret(s.secret)}>
+  3713→                              <Trash2 className="w-3 h-3" />
+  3714→                            </Button>
+  3715→                          </div>
+  3716→                          <div className="flex items-center gap-1.5">
+  3717→                            <code className="flex-1 text-[10px] bg-gray-100 dark:bg-gray-800 px-2 py-1 rounded font-mono break-all text-purple-700 dark:text-purple-300">
+  3718→                              {s.apiUrl}
+  3719→                            </code>
+  3720→                            <Button
+  3721→                              variant="outline"
+  3722→                              size="sm"
+  3723→                              className="h-7 px-2 text-[10px] shrink-0"
+  3724→                              onClick={() => { if (typeof navigator !== 'undefined' && navigator.clipboard) navigator.clipboard.writeText(s.apiUrl); }}
+  3725→                            >
+  3726→                              <Copy className="w-3 h-3 mr-1" /> Copy
+  3727→                            </Button>
+  3728→                          </div>
+  3729→                        </div>
+  3730→                      ))}
+  3731→                    </div>
+  3732→                  </div>
+  3733→                )}
+  3734→              </CardContent>
+  3735→            </Card>
+  3736→
+  3737→            {/* Cross-Session / Reload History */}
+  3738→            <Card className="border-teal-200 shadow-sm">
+  3739→              <CardHeader className="pb-2 pt-4 px-4">
+  3740→                <CardTitle className="text-sm flex items-center gap-2">
+  3741→                  <Link2 className="w-4 h-4 text-teal-600" />
+  3742→                  Cross-Session Learning
+  3743→                  {historicalSpinsLoaded > 0 ? (
+  3744→                    <Badge className="text-[10px] bg-teal-100 text-teal-700 border border-teal-300 ml-auto">
+  3745→                      Active
+  3746→                    </Badge>
+  3747→                  ) : (
+  3748→                    <Badge className="text-[10px] bg-gray-100 text-gray-500 border border-gray-200 ml-auto">
+  3749→                      No History
+  3750→                    </Badge>
+  3751→                  )}
+  3752→                </CardTitle>
+  3753→                <CardDescription className="text-xs">
+  3754→                  Reload historical spins from previous sessions to enhance AI predictions
+  3755→                </CardDescription>
+  3756→              </CardHeader>
+  3757→              <CardContent className="px-4 pb-4 space-y-3">
+  3758→                <div className="flex items-center gap-3 bg-teal-50 rounded-lg p-3">
+  3759→                  <Database className="w-5 h-5 text-teal-600 shrink-0" />
+  3760→                  <div className="flex-1 min-w-0">
+  3761→                    <p className="text-xs font-medium text-teal-700">Historical spins loaded: {historicalSpinsLoaded}</p>
+  3762→                    <p className="text-[10px] text-teal-600">These spins are replayed through the AI engine for better predictions</p>
+  3763→                  </div>
+  3764→                </div>
+  3765→                <Button
+  3766→                  onClick={loadHistory}
+  3767→                  disabled={loadingHistory}
+  3768→                  className="w-full bg-teal-600 hover:bg-teal-700 text-white"
+  3769→                  size="sm"
+  3770→                >
+  3771→                  {loadingHistory ? (
+  3772→                    <>
+  3773→                      <div className="w-3 h-3 border-2 border-white border-t-transparent rounded-full animate-spin mr-2" />
+  3774→                      Loading History...
+  3775→                    </>
+  3776→                  ) : (
+  3777→                    <>
+  3778→                      <RefreshCw className="w-3 h-3 mr-1" />
+  3779→                      Reload History from Database
+  3780→                    </>
+  3781→                  )}
+  3782→                </Button>
+  3783→                {loadHistoryResult && (
+  3784→                  <div className={`rounded-lg p-3 ${loadHistoryResult.success ? 'bg-emerald-50 border border-emerald-200' : 'bg-rose-50 border border-rose-200'}`}>
+  3785→                    {loadHistoryResult.success ? (
+  3786→                      <div className="flex items-center gap-2 text-xs">
+  3787→                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+  3788→                        <span className="text-emerald-700 font-medium">
+  3789→                          Loaded {loadHistoryResult.spinsLoaded} spins from history
+  3790→                        </span>
+  3791→                      </div>
+  3792→                    ) : (
+  3793→                      <div className="space-y-2">
+  3794→                        <div className="flex items-center gap-2 text-xs">
+  3795→                          <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
+  3796→                          <span className="text-rose-700">{loadHistoryResult.error || 'Failed to load history'}</span>
+  3797→                        </div>
+  3798→                        {(loadHistoryResult.error?.includes('table') || loadHistoryResult.error?.includes('schema') || loadHistoryResult.error?.includes('Database')) && (
+  3799→                          <Button
+  3800→                            onClick={setupDatabase}
+  3801→                            disabled={loadingSetupDb}
+  3802→                            className="w-full bg-amber-600 hover:bg-amber-700 text-white"
+  3803→                            size="sm"
+  3804→                          >
+  3805→                            {loadingSetupDb ? (
+  3806→                              <>
+  3807→                                <div className="w-3 h-3 border-2 border-white border-t-transparent rounded-full animate-spin mr-2" />
+  3808→                                Setting up...
+  3809→                              </>
+  3810→                            ) : (
+  3811→                              <>
+  3812→                                <ShieldCheck className="w-3 h-3 mr-1" />
+  3813→                                Setup Database Tables
+  3814→                              </>
+  3815→                            )}
+  3816→                          </Button>
+  3817→                        )}
+  3818→                      </div>
+  3819→                    )}
+  3820→                  </div>
+  3821→                )}
+  3822→                {setupDbResult && (
+  3823→                  <div className={`rounded-lg p-3 ${setupDbResult.success ? 'bg-emerald-50 border border-emerald-200' : 'bg-rose-50 border border-rose-200'}`}>
+  3824→                    {setupDbResult.success ? (
+  3825→                      <div className="flex items-center gap-2 text-xs">
+  3826→                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+  3827→                        <span className="text-emerald-700 font-medium">{setupDbResult.message || 'Database setup complete!'}</span>
+  3828→                      </div>
+  3829→                    ) : (
+  3830→                      <div className="space-y-1 text-xs">
+  3831→                        <div className="flex items-center gap-2">
+  3832→                          <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
+  3833→                          <span className="text-rose-700">{setupDbResult.error}</span>
+  3834→                        </div>
+  3835→                        {setupDbResult.hint && (
+
+[showing lines 3386-3835 of 4848; use offset=3836 with limit to continue reading]

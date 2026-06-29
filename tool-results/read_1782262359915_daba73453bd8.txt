@@ -1,0 +1,263 @@
+   800→
+   801→4. PREDICTION ENDPOINTS
+   802→   - /api/predict → predict_with_adjustments() [XGBoost + due-boost + recovery + calibration]
+   803→   - /api/predict-raw → predict() [pure XGBoost predict_proba, no adjustments]
+   804→   - /api/predict-ensemble → predict_ensemble() [combines XGBoost 60% + due-stat 25% + momentum 15%]
+   805→   - All return top-2 predicted dozens + confidence + per-dozen probabilities.
+   806→
+   807→5. ENSEMBLE LOGIC (predict_ensemble)
+   808→   - xgb_probas = adjusted XGBoost probabilities (already includes due-boost + recovery + calibration from predict_with_adjustments)
+   809→   - due_probas[d] = (gap_d + 1)² / Σ(gap+1)² for d∈{1,2,3}
+   810→   - momentum_probas[d] = (1 − freq_d_w20) / Σ(1−freq) — INVERSE of recent frequency (cold = high momentum)
+   811→   - ensemble[d] = 0.60·xgb[d] + 0.25·due[d] + 0.15·momentum[d]
+   812→   - Normalize to sum=1. Top-2 = predicted_dozens. Confidence = mean(top-2).
+   813→   - Confidence calibration: subtract 0.05/0.10/0.15 based on recent miss_rate 0.4/0.5/0.6 thresholds.
+   814→
+   815→6. DUE-DOZEN BOOST + MISS RECOVERY (predict_with_adjustments)
+   816→   - Due boost: if gap_d > 8 → adjusted[d] += min(gap·0.03, 0.15); if gap_d > 5 → += gap·0.01.
+   817→   - Recovery mode: if consecutive_misses ≥ 2 → force-include the most-due dozen (max gap) in top-2; boost its probability by min(0.10 + misses·0.03, 0.25).
+   818→   - Confidence calibration: subtract 0.05/0.10/0.15 if miss_rate > 0.4/0.5/0.6.
+   819→   - Normalize, then if recovery_dozen not in top-2, replace 2nd prediction with it.
+   820→
+   821→7. MISS PATTERN ANALYSIS (analyze-misses)
+   822→   - Categorizes each miss: overconfident (conf>0.7), noise (patternType=='noise'), wrong-dozen (default), excluded-hit (set in record-outcome).
+   823→   - Builds context signature `pred:[sorted]-actual:N-type:T` for each miss.
+   824→   - Detects repeated_misses (same signature appearing ≥2 times).
+   825→   - _generate_prevention_strategies() emits up to 7 strategies: overconfidence_guard, streak_divergence, gap_hedging, repeated_pattern_avoidance, entropy_awareness, hot_dozen_respect, noise_filter (plus default_caution fallback).
+   826→   - _calculate_confidence_penalty() → 0.0–0.3 penalty based on miss_rate + overconfident_count + avg_miss_confidence.
+   827→   - Records all hits/misses to learning DB and updates session_summaries.
+   828→
+   829→8. CROSS-SESSION ANALYSIS (cross-session-analysis)
+   830→   - get_repeated_miss_patterns() groups misses by (actual_dozen, miss_type), returns groups with COUNT(DISTINCT session_id) > 1.
+   831→   - Compares current session's miss signatures against known cross-session rules in DB.
+   832→   - Upserts new cross_session_rules for any current-session signature appearing ≥2 times.
+   833→   - Returns top-20 feature_importance + recommendations (repeated_pattern, high_miss_rate, overconfidence alerts).
+   834→
+   835→9. OUTCOME RECORDING (record-outcome)
+   836→   - Called after every spin. Updates model_manager.consecutive_misses (reset on win, ++ on miss).
+   837→   - Persists consecutive_misses via learning_db.set_consecutive_misses() (Supabase only — SQLite persists via queries).
+   838→   - Records hit/miss to learning DB with context_features {patternType, source, hitExcluded}.
+   839→   - Miss type: excluded-hit (if hit_excluded) > overconfident (conf>0.7) > noise (patternType=='noise') > wrong-dozen.
+   840→   - ⚠️ MODEL DOES NOT RETRAIN ON OUTCOMES. Only the consecutive_misses counter and DB stats are updated. Retraining requires explicit POST /api/train or /api/retrain. Model goes stale unless something external triggers retraining.
+   841→
+   842→10. EXCLUSION LEARNING / DANGER_SCORE
+   843→   - Stored under key 'exclusion_learning_v1' in xgb_state table as JSON for all 37 numbers.
+   844→   - Per-number fields: times_excluded, times_hit_when_excluded, hit_rate, danger_score (EMA in [0,1]), last_hit_at.
+   845→   - On record_exclusion_outcome(excluded_numbers, actual_number):
+   846→     • All NOT-excluded numbers: danger_score *= 0.99 (slow decay).
+   847→     • Each excluded number: times_excluded++; if hit, times_hit_when_excluded++ and last_hit_at=now.
+   848→     • hit_rate = hits/excluded.
+   849→     • new_danger = 0.7·hit_rate + 0.3·old_danger; if just hit, +0.15 (capped at 1.0).
+   850→   - Purpose: high-danger numbers should NOT be suggested as "removed" by the frontend.
+   851→   - ⚠️ danger_score is NOT used as a feature in the XGBoost model — it's purely a frontend-side filter. The Python service only tracks + persists it.
+   852→   - ⚠️ With n=1 exclusion that hits, hit_rate=1.0 → danger_score≈0.85 immediately. No statistical significance threshold; small-sample false positives are likely.
+   853→
+   854→11. CONSECUTIVE_MISSES COUNTER
+   855→   - In-memory on model_manager.consecutive_misses (Python int).
+   856→   - Updated in /api/record-outcome: 0 on win, ++ on miss.
+   857→   - On startup: restored from learning_db.get_consecutive_misses() if > 0.
+   858→   - Effect on prediction: when ≥2, predict_with_adjustments enters recovery_mode (forces most-due dozen into top-2 with boosted probability).
+   859→   - ⚠️ SQLite get_consecutive_misses() is HEURISTICALLY WRONG — it just returns `len(miss_rows)` from `SELECT miss_type FROM miss_patterns ORDER BY timestamp DESC LIMIT 10`, ignoring whether there were any hits in between. So after a restart in SQLite mode, the counter can be wildly off (e.g., returns 10 even if the last 5 events were wins). Supabase mode persists the value correctly via xgb_state.
+   860→   - Note: This is somewhat mitigated because the model_manager.consecutive_misses is also re-derived from each /api/record-outcome call, so the SQLite heuristic only matters immediately after a restart before the next outcome arrives.
+   861→
+   862→12. FEATURE IMPORTANCE (aggregated across 1,136 training logs)
+   863→   Top features by summed importance (avg importance in parens):
+   864→   - freq_d1_w20 (0.058) — long-window frequency of D1
+   865→   - momentum_d1 (0.080) — short-vs-long freq delta for D1
+   866→   - due_d2 (0.039) — quadratic gap for D2
+   867→   - prev_dozen_is_1 (0.070) — last spin was D1
+   868→   - gap_d3_normalized (0.067) — normalized gap for D3
+   869→   - momentum_d2 (0.055)
+   870→   - chi_square (0.036) — deviation from uniform
+   871→   - momentum_d3 (0.051)
+   872→   - due_d3 (0.038), due_d1 (0.031)
+   873→   - entropy (0.036), gap_d2 (0.062), gap_d2_normalized (0.056)
+   874→   - mean_reversion_d1 (0.052)
+   875→   - freq_d3_w20 (0.048), freq_d2_w20 (0.031)
+   876→   - dozen_transition_entropy (0.028)
+   877→   Importance is fairly flat (no single feature > 0.10 typically) → model uses many features weakly rather than relying on a few strong signals. Frequency, momentum, gap, due, mean-reversion, and prior-dozen one-hots dominate.
+   878→
+   879→13. TYPICAL ACCURACY NUMBERS (1,136 training logs analyzed)
+   880→   - min: 0.0000, max: 1.0000
+   881→   - mean: 0.4774, median: 0.5000, stdev: 0.2085
+   882→   - Distribution:
+   883→     • <0.20:    96 logs (8.5%)  — below random!
+   884→     • 0.20-0.4: 272 (24%)
+   885→     • 0.4-0.6:  433 (38%)      — most common
+   886→     • 0.6-0.8:  258 (23%)
+   887→     • 0.8-1.0:  68 (6%)
+   888→     • =1.00:    9 (0.8%)       — all from 100-spin runs with 43 features
+   889→   - Random baseline for picking 1 of 3 dozens = 33.3%. Mean test accuracy is only ~48% → barely above random.
+   890→   - Training-spins distribution: min 30, max 350, mean 53.5, median 46.0.
+   891→     • 57% of runs had <50 spins, 89% had <100 spins, 99% had <200 spins.
+   892→     • With test_size=0.2 and ~46 spins median → ~9 test samples → accuracy numbers are statistically noisy (±25% at this n).
+   893→   - The 9 logs at 100% accuracy all came from early runs with 43 features on 100-spin datasets — suspicious (likely small test sets that the model trivially memorized given the overlapping sliding-window samples).
+   894→   - Recent 30 logs (66-69 spins, 57 features) show accuracy DROPPING to 0.1111 (=1/9) — well below random. Suggests the model is overfitting on tiny training sets and generalizing worse than chance.
+   895→
+   896→14. IDENTIFIED WEAKNESSES
+   897→   - Tiny training sets: median 46 spins, ~9 test samples — accuracy variance dominates signal.
+   898→   - Severe overfitting: 57 features with ~37 training samples per class → more features than samples. Adaptive hyperparams (depth=6, min_child_weight=3, reg) help but can't overcome the data scarcity.
+   899→   - Below-random recent accuracy (0.1111) means the model is actively mislearning on small data — it would be better to fall back to uniform/random or "always pick top-2 by gap" than to trust XGBoost output at this scale.
+   900→   - Broken early-stopping: use_early_stopping flag is set but early_stopping_rounds is never passed → no actual early stopping fires. Trees always run to n_estimators.
+   901→   - No cross-validation: single 80/20 split with fixed seed. No k-fold, no bootstrapping.
+   902→   - Sample correlation: sliding-window lookback=20 means consecutive samples share 19/20 spins → effectively reduces the diversity of the training set, inflates training accuracy.
+   903→   - Class imbalance: stratify=y helps but with ~3 classes and ~9 test samples, stratify can fail.
+   904→   - Stale model risk: record-outcome does NOT trigger retraining. Only explicit /api/train or /api/retrain calls retrain. Unless Next.js app calls these on a schedule, the model decays.
+   905→   - SQLite consecutive_misses heuristic is wrong (returns len(recent miss rows up to 10) regardless of intervening hits). Recovery mode may misfire after restarts in SQLite mode.
+   906→   - Hardcoded ensemble weights (60/25/15): no dynamic weighting based on which component has been more accurate recently. No stacking, no per-regime selection.
+   907→   - danger_score not used as a model feature — only persisted for frontend filtering. Wasted learning signal.
+   908→   - danger_score small-sample bias: 1 hit out of 1 exclusion → hit_rate=1.0 → danger_score≈0.85. No Bayesian smoothing, no minimum-sample threshold.
+   909→   - Recovery mode assumes mean-reversion (gamblers' fallacy). On truly random wheels, forcing the "due" dozen doesn't help — may hurt if recent misses were streak-driven.
+   910→   - Confidence calibration is one-size-fits-all hard thresholds (0.05/0.10/0.15) — no Platt scaling, no isotonic regression, no per-dozen calibration.
+   911→   - Unbounded model file growth: 1,136 model files + 1,133 feature sidecars. No pruning, no max-models cap. Disk grows linearly with each train call.
+   912→   - Zero/dozen-0 spins always count as misses for the model (predicted_dozens ⊆ {1,2,3}) — inflates miss rate by ~3% on European wheels, biases consecutive_misses upward.
+   913→   - No feature scaling: features like total_spins (0-1000s) coexist with freq_d1_w5 ([0,1]). Tree-based models tolerate this, but it can still bias split selection.
+   914→   - Use_label_encoder=False is deprecated in modern XGBoost (1.7+) — harmless warning.
+   915→
+   916→Stage Summary:
+   917→
+   918→- FEATURES USED (57 total): last/prev/prev2_dozen_is_{1,2,3} (9 one-hots); freq_d{1,2,3}_w{5,10,20} (9); gap_d{1,2,3} + _normalized (6); current_streak + _normalized (2); entropy + _normalized (2); trans_{1-1..3-3} (9 one-hots); oscillation_score, chi_square, total_spins, consecutive_same_dozen, dozen_transition_entropy (5); due_d{1,2,3} (3); momentum_d{1,2,3} (3); mean_reversion_d{1,2,3} (3); weighted_gap_d{1,2,3} (3); hot_cold_d{1,2,3} (3). Top contributors: freq_d1_w20, momentum_d1, due_d2, prev_dozen_is_1, gap_d3_normalized, chi_square.
+   919→
+   920→- HOW ENSEMBLE PREDICTION WORKS: predict_ensemble() = 60% XGBoost (after due-boost + recovery + calibration via predict_with_adjustments) + 25% pure gap-based due-dozen statistical prob ((gap+1)²/Σ) + 15% inverse-frequency momentum prob ((1-freq_w20)/Σ). Final probabilities normalized; top-2 dozens returned as the prediction. Confidence = mean of top-2 probabilities, then reduced by 0.05/0.10/0.15 if recent miss_rate exceeds 0.4/0.5/0.6. If consecutive_misses ≥ 2, recovery mode forces the most-due dozen into top-2.
+   921→
+   922→- TYPICAL ACCURACY NUMBERS: Across 1,136 training logs, mean test accuracy = 0.477, median = 0.500, stdev = 0.209. Random baseline (1 of 3 dozens) = 0.333. Only 8.5% of runs exceed 0.80 accuracy; 8.5% fall below 0.20 (worse than random). Recent runs (66-69 spins, 57 features) show accuracy dropping to 0.1111 — worse than random — indicating severe overfitting on small data. Training sets are tiny: 57% have <50 spins, 99% have <200 spins.
+   923→
+   924→- IDENTIFIED WEAKNESSES:
+   925→  1. Tiny training data (median 46 spins) → test sets of ~9 samples → accuracy variance dwarfs signal.
+   926→  2. Severe overfitting: 57 features vs ~37 training samples per class.
+   927→  3. Broken early-stopping (early_stopping_rounds never set).
+   928→  4. No cross-validation (single 80/20 split, fixed seed).
+   929→  5. Highly correlated training samples (sliding-window lookback=20, 19/20 overlap).
+   930→  6. Below-random accuracy on recent runs (0.1111) — model is mislearning.
+   931→  7. Model does NOT auto-retrain on outcomes — goes stale unless /api/train or /api/retrain is called.
+   932→  8. SQLite consecutive_misses heuristic is wrong (ignores intervening hits) → recovery mode can misfire after restart.
+   933→  9. Hardcoded ensemble weights (60/25/15) — no dynamic/adaptive weighting.
+   934→  10. danger_score (exclusion learning) is not fed back into the XGBoost model as a feature — only persisted for frontend.
+   935→  11. danger_score small-sample bias (n=1 → hit_rate=1.0 → danger_score≈0.85) — no Bayesian smoothing.
+   936→  12. Recovery mode = gamblers' fallacy (forces "due" dozen after misses — doesn't help on random wheels).
+   937→  13. Confidence calibration uses hardcoded thresholds — no Platt/isotonic scaling.
+   938→  14. Unbounded model file growth (1,136 model files + 1,133 sidecars) — no pruning.
+   939→  15. Zero/dozen-0 spins always count as misses → inflates miss rate by ~3%.
+   940→  16. The model effectively predicts dozens {1,2,3} only — it cannot predict 0 even though 0 is a real wheel outcome (1/37 ≈ 2.7% of spins).
+   941→
+   942→
+   943→---
+   944→Task ID: scan-3
+   945→Agent: Explore (API + page logic scan)
+   946→Task: Analysis of API routes and main page prediction flow
+   947→
+   948→Work Log:
+   949→- Read FULLY: /home/z/my-project/src/app/api/roulette/route.ts (1890 lines), /home/z/my-project/src/app/api/analyze/route.ts (22 lines), /home/z/my-project/src/app/api/range-delete/route.ts (115 lines).
+   950→- Read page.tsx (5204 lines) in chunks 1-600, 600-1200, 1200-1800, 1800-2400, 2400-3000, 3000-3600, 3600-4200, 4200-5204 plus targeted Grep for prediction/system/score/excludeNumbers/hot/etc.
+   951→- Cross-referenced engine.ts addSpin() (lines 1429-1735) and generatePrediction() (lines 2388-2648), applyHotDozenForceInclude() (3179-3210), applyStrongConsecutiveMissOverride() (3217-3400), getHotDozen() (3123-3142), and types.ts getDozen() (159-165).
+   952→- Cross-referenced prediction-cache.ts (precomputeAllPredictions, getCachedResultIfValid).
+   953→
+   954→Key Findings:
+   955→
+   956→A. PREDICTION FLOW (end-to-end)
+   957→- Click NumberButton → addSpin(num) → apiCall({action:'addSpin',number:num}) → POST /api/roulette
+   958→- Backend POST handler: getOrCreateEngine(sid) → checks getCachedResultIfValid(number, currentEngineSpinCount)
+   959→- CACHE HIT path (route.ts line 887): despite the name, STILL calls engine.addSpin(number) and uses REAL engine's prediction/previousResult/prevPredictionDozens/excludeNumbers in the response (cache pre-computation result is essentially unused — only the boolean check matters). Comment at line 898-903 explains this was a critical fix: cache clone produced different predictions → WIN/MISS inversion. Now real engine always wins.
+   960→- CACHE MISS path (line 950): calls engine.addSpin(number), returns real result.
+   961→- Response payload: prediction (P2 = next spin's prediction), previousResult (P1 bet WIN/MISS), prevPredictionDozens (P1 per-system dozens), excludeNumbers (6 numbers removed from P2 dozens), spins, totalSpins, score, stats, dozenDistribution, history, metaInfo, learningInsights, autoTrainStatus, _fromCache.
+   962→- setImmediate(performBackgroundSpinProcessing): saves spin → verifies pending predictions → records miss patterns → applies learning insights (dozenBlacklist/Boost) → saves prediction history entry (matched by historyEntryId) → saves serialized engine state EVERY spin → performs XGBoost processing (auto-train + record outcome + get prediction + ensemble) → pre-computes next 37 predictions.
+   963→- UI applyApiState(data): setPrediction(P2), setPreviousResult(re-derived from prevPredictionDozens + getDozen(previousNumber) + hitExcluded flag), setExcludeNumbers, setHistory, setStats, setMetaInfo, etc.
+   964→
+   965→B. WIN/MISS LOGIC (engine.ts addSpin line 1452-1696)
+   966→- Raw: isWin = (dozen !== 0) && this.lastPredictedDozens.includes(dozen). The actual dozen (D1/D2/D3) MUST be in the COMBINED P1 prediction's dozens. Zero always MISS.
+   967→- EXCLUDED-NUMBER HARD RULE (line 1637-1672): hitExcluded = this.prevExcludeNumbers.includes(number). If hitExcluded → betIsWin = false FORCED (even if dozen matched). Per-system: systemNWin = !hitExcluded && p1SystemNDozens.includes(dozen).
+   968→- So: YES, "predicted dozen contains actual dozen" — BUT the 6 excluded numbers from the PREVIOUS prediction can force a MISS even when the dozen was right. UI shows orange "removed num" tag for these.
+   969→- UI re-derivation (page.tsx lines 906-933): uses data.prevPredictionDozens; FALLS BACK to data.prediction (P2) if prevPredictionDozens is missing — bug potential.
+   970→
+   971→C. 3 SYSTEMS + COMBINED (engine.ts generatePrediction, lines 2388-2648)
+   972→- system1 = lookupBEEM() (best of beem1/2/3 by learned pattern weight)
+   973→- system2 = lookupTwoDozen() || predictMarkov()
+   974→- system3 = lookupSameDozen() || lookupDeep4()
+   975→- combined: 21-step pipeline: pattern lookups → AI override → frequency boost → anti-miss → streak → ensemble fusion (Borda) → strong-miss override → entropy filter → confidence calibration → noise filter → anomaly multiplier → windowed performance → meta-learner selection → HOT DOZEN FORCE-INCLUDE (final override, replaces least-frequent predicted dozen with hot dozen if hot ≥30% of recent spins) → AdaptiveLearner override (≥5 spins, when enabled).
+   976→- Each system card shows: P2 dozens + confidence + patternType label + WIN/MISS checkmark (from P1's per-system result).
+   977→
+   978→D. SCORE CHANGES (engine.ts)
+   979→- WIN: totalScore++, consecutiveMisses = 0, exit recovery, clear recurring miss tracking.
+   980→- MISS: totalScore--, consecutiveMisses++, possibly enter recovery (RECOVERY_MISS_THRESHOLD).
+   981→- HIT-EXCLUDED with dozen-correct: totalWins--, totalLosses++, totalScore -= 2 (extra penalty), consecutiveMisses++. But scoreDelta recorded as -1 (line 1694) → INCONSISTENCY: engine internal score drifts lower than displayed sum(scoreDelta) over time on excluded hits. Displayed score (from DB sum of scoreDelta) will be HIGHER than engine's internal totalScore after any excluded hit.
+   982→- UI derives score via computeConsistentStatsFromHistory: sum(scoreDelta ?? (isWin ? 1 : -1)) — matches what was shown live.
+   983→
+   984→E. SURVIVOR X ENSEMBLE (63 models, /src/lib/ai-ensemble.ts)
+   985→- CLIENT-SIDE ONLY. Auto-fed from dozenv38 prediction history:
+   986→  sxBits = history.filter(WIN|MISS).map(isWin ? 1 : 0)
+   987→  sxEntries = same filter, includes triggerNumber
+   988→  sxEnsemble = runEnsemble(sxBits, sxModels) — runs 63 models on bit sequence
+   989→- Learning: useEffect detects new bit → setSxModels(updateLearning(prev, sxPrevVotes, actual)) — adjusts each model's weight based on whether its previous prediction was correct.
+   990→- Models persist to localStorage via saveModels(sxModels).
+   991→- Output: decision = 'BET WIN' | 'BET MISS' | 'WAIT' | 'SKIP', plus confidence, consensus, ensembleAccuracy, winModels/missModels/holdModels counts, weighted votes.
+   992→- INDEPENDENT of main dozen prediction — does NOT feed back into the engine. It's a separate "will the next spin be a WIN or MISS for the engine" oracle.
+   993→- INVERT toggle: flips BET WIN ↔ BET MISS for displayed action and scoring.
+   994→- Hit Points computation (line 4714): uses createModels() (FRESH unlearned models) per spin — measures the RAW ensemble's predictive power WITHOUT learned weights. So displayed "Hit Points" do NOT reflect the actual learned ensemble's performance, only the raw consensus.
+   995→- Requires ≥2 bits to produce a prediction; otherwise shows "Collecting data…".
+   996→
+   997→F. SETTINGS PANEL
+   998→- XGBoost Server URL (auto-detects localhost:3030 if running).
+   999→- XGBoost Enable/Disable toggle (auto-enables if service detected).
+  1000→- Test Connection + Save Settings.
+  1001→- Train XGBoost Model: spin count selector (ALL/5K/10K/20K/50K/100K/500K/1M), min 20 spins required.
+  1002→- Auto-train happens in backend (performXGBoostProcessing, line 720): trains every spin after 5 initial spins; full dataset every 50 spins, otherwise last 100 spins.
+  1003→- Data Management: date-range delete (with confirmation), Saved Date Ranges, Delete Secrets (URL-based deletion via /api/range-delete?secret=XXX, supports range-bound or unlimited).
+  1004→- Supabase Setup Status (collapsible panel): fetches from xgboost-service /api/supabase-status.
+  1005→- Session Manager (header "Sessions" button): New / Load / Delete / Download / Import session JSON, date filter.
+  1006→
+  1007→G. HOT PREDICTIONS / HEAT INDICATOR
+  1008→- Engine: hotDozenTracker = last 10 non-zero dozens. getHotDozen() returns a dozen only if it's ≥30% of recent spins; else returns 0.
+  1009→- applyHotDozenForceInclude() (FINAL step in generatePrediction): if hot dozen exists AND is NOT in the prediction, REPLACES the least-frequent predicted dozen with the hot dozen. The combined.source becomes "HotForce(D${hotDozen}+${origSource})".
+  1010→- NO dedicated "hot" UI badge — but the Source badge on the Combined Prediction card shows "HotForce(...)" when hot-dozen override fired. Also strong/critical recovery modes heavily prioritize the hot dozen.
+  1011→- Recent Spins card (visual, last 16 spins) shows the dozen badges — this is the user's visual heat indicator.
+  1012→
+  1013→H. UI-LEVEL FILTERING / EXCLUSION / THRESHOLD LOGIC (could hide good predictions)
+  1014→- EXCLUDED NUMBERS (6 numbers): computeExcludeNumbersV3 removes 6 "least likely" numbers from P2's predicted dozens. If the next spin lands on one of these, FORCED MISS even if the dozen was right. The model can be RIGHT about the dozen but still record a MISS.
+  1015→- Survivor X WAIT threshold: <2 bits → no prediction shown.
+  1016→- Bulk input filter: parseInt + filter(n >=0 && <=36) silently drops invalid entries.
+  1017→- stats.combined.total counts only spins where result==='WIN'||'MISS' — spins with no prediction ('WAIT' or null) are excluded from the denominator.
+  1018→- UI fallback (line 916-923): if data.prevPredictionDozens is missing, uses data.prediction (P2) for WIN/MISS — BUG POTENTIAL: would compute WIN/MISS using WRONG (next) dozens.
+  1019→
+  1020→I. BULK INPUT / AUTO-PLAY
+  1021→- Bulk Input: textarea + "Add All (Sequential)" button. Parses split(/[\n,\s]+/), queues numbers, sends one every bulkDelay seconds via apiCall. Awaits each response before scheduling the next (sequential, not parallel). Auto-clears bulkInput when queue empties.
+  1022→- Auto Play: random Math.floor(Math.random()*37), configurable delay (0.5/1/2/3/5s or custom), toggle button. Sequential (awaits response).
+  1023→- Auto-play and bulk auto-play cannot run simultaneously.
+  1024→
+  1025→J. PREDICTION HISTORY PERSISTENCE & RELOAD
+  1026→- Every spin: dbService.savePredictionHistoryEntry({...}, sessionId) — saved in background, matched by uniqueId to avoid race conditions when multiple spins arrive in quick succession.
+  1027→- Engine state serialized & saved EVERY spin (was every 5 — fixed in earlier task) with sessionId.
+  1028→- On refresh: getState AND loadHistory both call dbService.loadPredictionHistory(sid, 500) and use it as displayHistory — overrides engine's in-memory history (which can differ after replay).
+  1029→- computeConsistentStatsFromHistory: derives wins/losses/score/winRate from stored history → guaranteed to match what was shown live.
+  1030→- Session switch: localStorage.setItem('roulette-session-id', newSid) + window.location.reload(). Mount useEffect calls getState with new sid → getOrCreateEngine rebuilds (restores serialized state if sessionId matches, else replays).
+  1031→- Undo: engine.undo() invalidates cache + precomputes. DB NOT undone → on next refresh the undone spin comes back via replay.
+  1032→
+  1033→K. LOGIC THAT COULD CAUSE "MISS" WHEN UNDERLYING MODEL WAS RIGHT
+  1034→1. **EXCLUDED NUMBER HARD RULE** (biggest): if the actual number is in prevExcludeNumbers, betIsWin = false regardless of dozen match. The engine can be RIGHT about the dozen but still record MISS.
+  1035→2. **Hot Dozen force-include**: replaces a correctly-predicted dozen with the hot dozen → next spin could miss because of the override. User sees MISS even though BEEM/Markov was correct.
+  1036→3. **Recovery mode aggressive overrides** (3+ consecutive misses): forces different dozens (hot + recurring + coldest) — overrides the pattern-system choice.
+  1037→4. **AdaptiveLearner override** (≥5 spins): can override the engine's combined prediction. If the AdaptiveLearner is wrong, user sees MISS even when BEEM/Markov was right.
+  1038→5. **score/scoreDelta inconsistency on excluded hits**: engine internal totalScore drops by extra -2, but recorded scoreDelta is -1. Engine's internal score (used for recovery-mode decisions) drifts lower than displayed score over time.
+  1039→6. **patternType recorded as P2's, not P1's** (engine.ts line 1685): this.lastPrediction is overwritten with P2 at line 1591 BEFORE the history entry is pushed. So history entry's patternType is the NEXT spin's pattern, not the one actually evaluated. (System labels system1Result etc. ARE P1's, saved before overwrite — only patternType is wrong.)
+  1040→7. **Frontend fallback to P2 dozens** (page.tsx line 916-923): if backend ever fails to send prevPredictionDozens, UI computes WIN/MISS using P2's dozens — wrong evaluation.
+  1041→8. **Cache pre-computation is essentially dead code in addSpin path**: cache HIT branch still calls real engine.addSpin() and uses real engine results. The 37 pre-computed predictions are never actually served. Wastes CPU (computes 37 predictions per spin in background) without providing the latency benefit. Not a correctness bug, but a performance/efficiency issue.
+  1042→9. **DB replay vs live timing**: on refresh, engine's in-memory history can differ from DB-stored history because replay starts with empty learning state. Fixed by always using DB-stored history for display. But engine's INTERNAL learning state (AdaptiveLearner weights, pattern memory) is restored from serialized state — so live predictions should still match.
+  1043→10. **Survivor X hit-points uses createModels() (fresh) instead of sxModels (learned)**: displayed hit-point score does NOT reflect the actual learned ensemble's performance.
+  1044→
+  1045→Stage Summary:
+  1046→
+  1047→PREDICTION FLOW:
+  1048→User clicks number → POST /api/roulette {action:'addSpin', number, sessionId} → getOrCreateEngine(sid) (cached if same session, else restore serialized state or replay) → check precomputation cache (HIT/MISS both still call real engine.addSpin() — cache is effectively unused) → return real engine's prediction(P2) + previousResult(P1 bet) + prevPredictionDozens(P1 per-system dozens) + excludeNumbers(6 removed) + stats + history + metaInfo → setImmediate background: save spin, verify predictions, record miss patterns, apply learning insights, save prediction history entry (matched by uniqueId), save serialized state, XGBoost processing, pre-compute next 37 → UI applyApiState updates all state → AI Combined Prediction card shows P2 dozens + WIN/MISS badge from P1 + Smart Excluded Numbers + Meta Analysis.
+  1049→
+  1050→WIN/MISS LOGIC:
+  1051→Raw dozen match: actualDozen !== 0 && combined_P1_dozens.includes(actualDozen). EXCLUDED-NUMBER HARD RULE: if actualNumber is in prevExcludeNumbers, forced MISS even if dozen matched. Per-system: same logic per system1/2/3 dozens. UI re-derives from prevPredictionDozens + getDozen(previousNumber) + hitExcluded flag, with a dangerous fallback to P2 dozens if prevPredictionDozens is missing.
+  1052→
+  1053→IDENTIFIED UI/LOGIC WEAKNESSES:
+  1054→1. Excluded-number hard rule can force MISS even when the dozen was correctly predicted — the model is right but the bet loses.
+  1055→2. Hot-dozen force-include + recovery overrides + AdaptiveLearner can override a correct pattern-system prediction → next spin misses for the wrong reason.
+  1056→3. scoreDelta recorded as ±1 always, but engine internal totalScore applies extra -2 penalty on excluded hits → engine internal score drifts from displayed sum(scoreDelta). Recovery-mode triggers (which use internal consecutiveMisses/totalScore) may fire at different times than the displayed score suggests.
+  1057→4. History entry's patternType is P2's, not P1's — minor display inconsistency.
+  1058→5. UI fallback to P2 dozens for WIN/MISS when prevPredictionDozens missing — bug potential if backend ever drops that field.
+  1059→6. Cache pre-computation is dead code in the addSpin path (still calls real engine) — wastes CPU without latency benefit.
+  1060→7. Survivor X hit-points uses fresh unlearned models, not the actual learned ensemble — displayed hit-point score doesn't reflect the live ensemble's performance.
+
+[showing lines 800-1060 of 1062; use offset=1061 with limit to continue reading]

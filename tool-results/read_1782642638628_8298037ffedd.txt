@@ -1,0 +1,802 @@
+  2300→                  {/* Auto Play Controls */}
+  2301→                  <Separator className="my-2" />
+  2302→                  <div className="space-y-2">
+  2303→                    <div className="flex items-center justify-between">
+  2304→                      <label className="text-xs text-gray-500 font-medium flex items-center gap-1.5">
+  2305→                        <Timer className="w-3 h-3" />
+  2306→                        Auto Play
+  2307→                      </label>
+  2308→                      <div className="flex items-center gap-2">
+  2309→                        <span className="text-[10px] text-gray-400">Delay:</span>
+  2310→                        <div className="flex items-center gap-1 flex-wrap">
+  2311→                          {[0.5, 1, 2, 3, 5].map(d => (
+  2312→                            <button
+  2313→                              key={d}
+  2314→                              onClick={() => { setAutoPlayDelay(d); setCustomDelayInput(''); }}
+  2315→                              className={`px-1.5 py-0.5 rounded text-[9px] font-bold transition-all ${
+  2316→                                autoPlayDelay === d && !customDelayInput
+  2317→                                  ? 'bg-emerald-500 text-white'
+  2318→                                  : 'bg-gray-100 text-gray-500 hover:bg-emerald-50'
+  2319→                              }`}
+  2320→                            >
+  2321→                              {d}s
+  2322→                            </button>
+  2323→                          ))}
+  2324→                          <div className="flex items-center gap-0.5">
+  2325→                            <input
+  2326→                              type="number"
+  2327→                              min="0.1"
+  2328→                              max="60"
+  2329→                              step="0.1"
+  2330→                              value={customDelayInput}
+  2331→                              onChange={e => {
+  2332→                                const val = e.target.value;
+  2333→                                setCustomDelayInput(val);
+  2334→                                const num = parseFloat(val);
+  2335→                                if (!isNaN(num) && num > 0) {
+  2336→                                  setAutoPlayDelay(num);
+  2337→                                }
+  2338→                              }}
+  2339→                              placeholder="custom"
+  2340→                              className="w-12 px-1 py-0.5 rounded text-[9px] font-bold border border-gray-200 bg-white text-gray-700 focus:border-emerald-400 focus:outline-none"
+  2341→                            />
+  2342→                            <span className="text-[9px] text-gray-400">s</span>
+  2343→                          </div>
+  2344→                        </div>
+  2345→                      </div>
+  2346→                    </div>
+  2347→                    <Button
+  2348→                      onClick={toggleAutoPlay}
+  2349→                      disabled={loading || isBulkAutoPlaying}
+  2350→                      className={`w-full text-white ${isAutoPlaying ? 'bg-rose-600 hover:bg-rose-700' : 'bg-amber-600 hover:bg-amber-700'}`}
+  2351→                      size="sm"
+  2352→                    >
+  2353→                      {isAutoPlaying ? (
+  2354→                        <>
+  2355→                          <div className="w-3 h-3 border-2 border-white border-t-transparent rounded-full animate-spin mr-1" />
+  2356→                          Stop Auto Play
+  2357→                        </>
+  2358→                      ) : (
+  2359→                        <>
+  2360→                          <Zap className="w-3 h-3 mr-1" />
+  2361→                          Auto Play ({autoPlayDelay}s delay)
+  2362→                        </>
+  2363→                      )}
+  2364→                    </Button>
+  2365→                    {isAutoPlaying && (
+  2366→                      <motion.div
+  2367→                        initial={{ opacity: 0, height: 0 }}
+  2368→                        animate={{ opacity: 1, height: 'auto' }}
+  2369→                        className="bg-amber-50 border border-amber-200 rounded-lg p-2 flex items-center gap-2"
+  2370→                      >
+  2371→                        <div className="w-2 h-2 bg-amber-500 rounded-full animate-pulse" />
+  2372→                        <span className="text-[10px] text-amber-700 font-medium">
+  2373→                          র্যান্ডম স্পিন চলছে... প্রতি {autoPlayDelay} সেকেন্ডে একটি নম্বর যোগ হচ্ছে
+  2374→                        </span>
+  2375→                      </motion.div>
+  2376→                    )}
+  2377→                  </div>
+  2378→                </div>
+  2379→              </CardContent>
+  2380→            </Card>
+  2381→
+  2382→            {/* Last Added Number */}
+  2383→            <AnimatePresence mode="wait">
+  2384→              {lastAddedNumber !== null && (
+  2385→                <motion.div
+  2386→                  key={lastAddedNumber}
+  2387→                  initial={{ scale: 0.5, opacity: 0 }}
+  2388→                  animate={{ scale: 1, opacity: 1 }}
+  2389→                  exit={{ scale: 0.5, opacity: 0 }}
+  2390→                  className="flex items-center justify-center gap-2 py-1"
+  2391→                >
+  2392→                  <span className="text-xs text-gray-400">Last entered:</span>
+  2393→                  <motion.div
+  2394→                    initial={{ rotateY: 0 }}
+  2395→                    animate={{ rotateY: 360 }}
+  2396→                    transition={{ duration: 0.5 }}
+  2397→                    className={`w-10 h-10 rounded-full flex items-center justify-center text-white font-bold text-sm shadow-lg ${
+  2398→                      lastAddedNumber === 0 ? 'bg-green-600' : isRed(lastAddedNumber) ? 'bg-red-600' : 'bg-zinc-800'
+  2399→                    }`}
+  2400→                  >
+  2401→                    {lastAddedNumber}
+  2402→                  </motion.div>
+  2403→                  <ColorBadge color={getColor(lastAddedNumber)} />
+  2404→                </motion.div>
+  2405→              )}
+  2406→            </AnimatePresence>
+  2407→          </div>
+  2408→
+  2409→          {/* ========== RIGHT COLUMN (7 cols) ========== */}
+  2410→          <div className="lg:col-span-7 space-y-4">
+  2411→
+  2412→            {/* ---- AI Combined Prediction Card ---- */}
+  2413→            <AnimatePresence mode="wait">
+  2414→              <motion.div key={prediction?.patternKey || 'none'} layout>
+  2415→                <Card className={`shadow-md border-2 overflow-hidden relative ${
+  2416→                  previousResult
+  2417→                    ? previousResult.combined ? 'border-emerald-400' : 'border-rose-400'
+  2418→                    : prediction ? 'border-emerald-300' : 'border-gray-200'
+  2419→                }`}>
+  2420→                  <div className="absolute inset-0 bg-gradient-to-r from-emerald-500/5 via-transparent to-amber-500/5" />
+  2421→                  <CardHeader className="pb-2 pt-4 px-4 relative">
+  2422→                    <CardTitle className="text-base flex items-center gap-2">
+  2423→                      <Sparkles className="w-4 h-4 text-emerald-600" />
+  2424→                      AI Combined Prediction
+  2425→                      {prediction && (
+  2426→                        <Badge variant="outline" className="text-[10px] border-gray-300 ml-auto">
+  2427→                          {patternTypeLabel(prediction.patternType)}
+  2428→                        </Badge>
+  2429→                      )}
+  2430→                    </CardTitle>
+  2431→                  </CardHeader>
+  2432→                  <CardContent className="relative pb-4 px-4">
+  2433→                    {prediction ? (
+  2434→                      <div className="space-y-3">
+  2435→                        {/* Predicted Color — big RED/BLACK chip */}
+  2436→                        <div className="flex items-center gap-3 flex-wrap">
+  2437→                          <motion.div
+  2438→                            key={prediction.combined.color}
+  2439→                            initial={{ scale: 0.8, opacity: 0 }}
+  2440→                            animate={{ scale: 1, opacity: 1 }}
+  2441→                            className={`px-8 py-4 rounded-2xl text-2xl font-black shadow-lg tracking-wider ${colorChipClass(prediction.combined.color)}`}
+  2442→                          >
+  2443→                            {colorLabelStr(prediction.combined.color)}
+  2444→                          </motion.div>
+  2445→                        </div>
+  2446→
+  2447→                        {/* BET / WAIT / SKIP — confidence gate */}
+  2448→                        <div className={`rounded-xl p-3 border-2 ${
+  2449→                          betAction === 'BET' ? 'bg-emerald-50 border-emerald-300'
+  2450→                          : betAction === 'WAIT' ? 'bg-amber-50 border-amber-300'
+  2451→                          : 'bg-gray-50 border-gray-300'
+  2452→                        }`}>
+  2453→                          <div className="flex items-center justify-between">
+  2454→                            <span className={`text-sm font-black tracking-wide ${
+  2455→                              betAction === 'BET' ? 'text-emerald-700'
+  2456→                              : betAction === 'WAIT' ? 'text-amber-700'
+  2457→                              : 'text-gray-600'
+  2458→                            }`}>
+  2459→                              {betAction === 'BET' && <><Zap className="w-4 h-4 inline mr-1" />BET {colorLabelStr(prediction.combined.color)}</>}
+  2460→                              {betAction === 'WAIT' && <><Timer className="w-4 h-4 inline mr-1" />WAIT — weak signal</>}
+  2461→                              {betAction === 'SKIP' && <><Ban className="w-4 h-4 inline mr-1" />SKIP — skip this spin</>}
+  2462→                            </span>
+  2463→                            <span className={`text-xs font-bold ${
+  2464→                              combinedConfidence >= 0.7 ? 'text-emerald-600'
+  2465→                              : combinedConfidence >= 0.5 ? 'text-amber-600'
+  2466→                              : 'text-gray-500'
+  2467→                            }`}>
+  2468→                              {(combinedConfidence * 100).toFixed(0)}% conf
+  2469→                            </span>
+  2470→                          </div>
+  2471→                          <Progress value={combinedConfidence * 100} className={`h-1.5 mt-2 ${
+  2472→                            betAction === 'BET' ? '[&>div]:bg-emerald-500'
+  2473→                            : betAction === 'WAIT' ? '[&>div]:bg-amber-500'
+  2474→                            : '[&>div]:bg-gray-400'
+  2475→                          }`} />
+  2476→                        </div>
+  2477→
+  2478→                        {/* Pattern + Previous Result */}
+  2479→                        <div className="flex items-center gap-2 flex-wrap">
+  2480→                          <Badge className={`text-xs ${colorChipClass(prediction.combined.color)}`}>
+  2481→                            {colorLabelStr(prediction.combined.color)}
+  2482→                          </Badge>
+  2483→                          {prediction.combined.source && (
+  2484→                            <Badge variant="outline" className="text-[10px] border-gray-300">
+  2485→                              Source: {prediction.combined.source}
+  2486→                            </Badge>
+  2487→                          )}
+  2488→                          {previousResult && (
+  2489→                            <motion.div
+  2490→                              initial={{ scale: 0 }}
+  2491→                              animate={{ scale: 1 }}
+  2492→                              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold ${
+  2493→                                previousResult.combined
+  2494→                                  ? 'bg-emerald-500 text-white'
+  2495→                                  : 'bg-rose-500 text-white'
+  2496→                              }`}
+  2497→                            >
+  2498→                              {previousResult.combined ? 'WIN' : 'MISS'}
+  2499→                              {previousResult.previousColor && (
+  2500→                                <span className="ml-1 text-[9px] font-semibold uppercase tracking-wide opacity-90">
+  2501→                                  • {colorLabelStr(previousResult.previousColor)}
+  2502→                                </span>
+  2503→                              )}
+  2504→                            </motion.div>
+  2505→                          )}
+  2506→                        </div>
+  2507→
+  2508→                        {/* Meta Info Section */}
+  2509→                        {metaInfo && (
+  2510→                          <div className="bg-gray-50 rounded-lg p-3 space-y-2">
+  2511→                            <p className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">Meta Analysis</p>
+  2512→                            <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
+  2513→                              <div className="flex justify-between">
+  2514→                                <span className="text-gray-500">Dominant Source</span>
+  2515→                                <span className="font-medium">{metaInfo.dominantSource}</span>
+  2516→                              </div>
+  2517→                              <div className="flex justify-between">
+  2518→                                <span className="text-gray-500">Agreement</span>
+  2519→                                <span className="font-medium">{(metaInfo.agreementLevel * 100).toFixed(0)}%</span>
+  2520→                              </div>
+  2521→                              <div className="flex justify-between">
+  2522→                                <span className="text-gray-500">Entropy</span>
+  2523→                                <span className="font-medium">{metaInfo.entropyScore.toFixed(3)}</span>
+  2524→                              </div>
+  2525→                              <div className="flex justify-between">
+  2526→                                <span className="text-gray-500">Signal Quality</span>
+  2527→                                <span className="font-medium">{(metaInfo.signalQuality * 100).toFixed(0)}%</span>
+  2528→                              </div>
+  2529→                              <div className="flex justify-between">
+  2530→                                <span className="text-gray-500">Bayesian Conf.</span>
+  2531→                                <span className="font-medium">{(metaInfo.bayesianConfidence * 100).toFixed(0)}%</span>
+  2532→                              </div>
+  2533→                              <div className="flex justify-between">
+  2534→                                <span className="text-gray-500">Meta System</span>
+  2535→                                <span className="font-medium">{metaInfo.metaSelectedSystem}</span>
+  2536→                              </div>
+  2537→                            </div>
+  2538→                            {metaInfo.anomalyDetected && (
+  2539→                              <div className="mt-1">
+  2540→                                <Badge className="text-[10px] bg-rose-100 text-rose-700 border border-rose-200">
+  2541→                                  <AlertCircle className="w-3 h-3 mr-1" />Anomaly Detected
+  2542→                                </Badge>
+  2543→                              </div>
+  2544→                            )}
+  2545→                          </div>
+  2546→                        )}
+  2547→                      </div>
+  2548→                    ) : (
+  2549→                      <div className="flex items-center justify-center py-8 text-gray-400">
+  2550→                        <div className="text-center">
+  2551→                          <Target className="w-12 h-12 mx-auto mb-2 opacity-30" />
+  2552→                          <p className="text-sm">Enter a number to get AI predictions</p>
+  2553→                          <p className="text-xs text-gray-300 mt-1">Final Prediction activates after 4 spins</p>
+  2554→                        </div>
+  2555→                      </div>
+  2556→                    )}
+  2557→                  </CardContent>
+  2558→                </Card>
+  2559→              </motion.div>
+  2560→            </AnimatePresence>
+  2561→
+  2562→            {/* ---- 3 System Prediction Cards ---- */}
+  2563→            <div className="grid grid-cols-3 gap-2 sm:gap-3">
+  2564→              {([
+  2565→                { key: 'system1', label: 'System 1', pred: prediction?.system1, prevWin: previousResult?.system1, color: 'emerald', bgColor: 'bg-emerald-50 border-emerald-200', badgeColor: 'bg-emerald-500', progressColor: '[&>div]:bg-emerald-500' },
+  2566→                { key: 'system2', label: 'System 2', pred: prediction?.system2, prevWin: previousResult?.system2, color: 'amber', bgColor: 'bg-amber-50 border-amber-200', badgeColor: 'bg-amber-500', progressColor: '[&>div]:bg-amber-500' },
+  2567→                { key: 'system3', label: 'System 3', pred: prediction?.system3, prevWin: previousResult?.system3, color: 'rose', bgColor: 'bg-rose-50 border-rose-200', badgeColor: 'bg-rose-500', progressColor: '[&>div]:bg-rose-500' },
+  2568→              ] as const).map(sys => (
+  2569→                <Card key={sys.key} className={`border shadow-sm ${sys.bgColor}`}>
+  2570→                  <CardContent className="p-3 space-y-2">
+  2571→                    <div className="flex items-center justify-between">
+  2572→                      <span className={`text-xs font-bold text-${sys.color}-700`}>{sys.label}</span>
+  2573→                      {sys.prevWin !== undefined && (
+  2574→                        <motion.span
+  2575→                          initial={{ scale: 0 }}
+  2576→                          animate={{ scale: 1 }}
+  2577→                          className={`w-5 h-5 rounded-full flex items-center justify-center ${sys.prevWin ? 'bg-emerald-500' : 'bg-rose-500'}`}
+  2578→                        >
+  2579→                          {sys.prevWin ? <CheckCircle2 className="w-3 h-3 text-white" /> : <XCircle className="w-3 h-3 text-white" />}
+  2580→                        </motion.span>
+  2581→                      )}
+  2582→                    </div>
+  2583→                    {sys.pred ? (
+  2584→                      <>
+  2585→                        <div className="flex gap-1 flex-wrap">
+  2586→                          <span className={`px-3 py-1.5 rounded-lg text-sm font-bold ${colorChipClass(sys.pred.color)}`}>
+  2587→                            {colorLabelStr(sys.pred.color)}
+  2588→                          </span>
+  2589→                        </div>
+  2590→                        <Progress value={sys.pred.confidence * 100} className={`h-1.5 ${sys.progressColor}`} />
+  2591→                        <div className="flex items-center justify-between">
+  2592→                          <Badge variant="outline" className="text-[9px] border-gray-300 px-1">
+  2593→                            {patternTypeLabel(sys.pred.patternType)}
+  2594→                          </Badge>
+  2595→                          <span className="text-[10px] font-bold text-gray-500">{(sys.pred.confidence * 100).toFixed(0)}%</span>
+  2596→                        </div>
+  2597→                      </>
+  2598→                    ) : (
+  2599→                      <div className="text-center py-3">
+  2600→                        <Minus className="w-4 h-4 mx-auto text-gray-300" />
+  2601→                        <p className="text-[10px] text-gray-400 mt-1">Waiting</p>
+  2602→                      </div>
+  2603→                    )}
+  2604→                  </CardContent>
+  2605→                </Card>
+  2606→              ))}
+  2607→            </div>
+  2608→          </div>
+  2609→        </div>
+  2610→
+  2611→        {/* ===================== BOTTOM TABS ===================== */}
+  2612→        <Tabs defaultValue="history" className="w-full">
+  2613→          <TabsList className="grid w-full grid-cols-3 sm:grid-cols-6">
+  2614→            <TabsTrigger value="history" className="text-xs sm:text-sm">
+  2615→              <History className="w-3 h-3 sm:w-4 sm:h-4 mr-1 sm:mr-2" />
+  2616→              History
+  2617→            </TabsTrigger>
+  2618→            <TabsTrigger value="statistics" className="text-xs sm:text-sm">
+  2619→              <BarChart3 className="w-3 h-3 sm:w-4 sm:h-4 mr-1 sm:mr-2" />
+  2620→              Statistics
+  2621→            </TabsTrigger>
+  2622→            <TabsTrigger value="systems" className="text-xs sm:text-sm">
+  2623→              <Brain className="w-3 h-3 sm:w-4 sm:h-4 mr-1 sm:mr-2" />
+  2624→              AI Systems
+  2625→            </TabsTrigger>
+  2626→            <TabsTrigger value="learning" className="text-xs sm:text-sm">
+  2627→              <Lightbulb className="w-3 h-3 sm:w-4 sm:h-4 mr-1 sm:mr-2" />
+  2628→              Learning
+  2629→            </TabsTrigger>
+  2630→            <TabsTrigger value="settings" className="text-xs sm:text-sm">
+  2631→              <Settings className="w-3 h-3 sm:w-4 sm:h-4 mr-1 sm:mr-2" />
+  2632→              Settings
+  2633→            </TabsTrigger>
+  2634→            <TabsTrigger value="simulation" className="text-xs sm:text-sm">
+  2635→              <Activity className="w-3 h-3 sm:w-4 sm:h-4 mr-1 sm:mr-2" />
+  2636→              Simulation
+  2637→            </TabsTrigger>
+  2638→          </TabsList>
+  2639→
+  2640→          {/* ---- HISTORY TAB ---- */}
+  2641→          <TabsContent value="history" className="space-y-4">
+  2642→            {/* ===== Survivor X (x4) — 63-model ensemble, auto-fed from this history ===== */}
+  2643→            <SurvivorXPanel
+  2644→              bits={sxBits}
+  2645→              entries={sxEntries}
+  2646→              ensemble={sxEnsemble}
+  2647→              analysis={sxAnalysis}
+  2648→              showModels={sxShowModels}
+  2649→              setShowModels={setSxShowModels}
+  2650→              showClassical={sxShowClassical}
+  2651→              setShowClassical={setSxShowClassical}
+  2652→              onReset={sxReset}
+  2653→              invert={sxInvert}
+  2654→              onToggleInvert={() => setSxInvert(v => !v)}
+  2655→              invertHistory={sxInvertHistory}
+  2656→              finalPredictionColorHistory={finalPredictionColorHistory}
+  2657→            />
+  2658→
+  2659→            {/* Recent Spins Visual */}
+  2660→            {spins.length > 0 && (
+  2661→              <Card className="border-gray-200 shadow-sm">
+  2662→                <CardHeader className="pb-2 pt-4 px-4">
+  2663→                  <CardTitle className="text-sm">Recent Spins</CardTitle>
+  2664→                  <CardDescription className="text-xs">Last 16 numbers</CardDescription>
+  2665→                </CardHeader>
+  2666→                <CardContent className="px-4 pb-4">
+  2667→                  <div className="flex flex-wrap gap-2">
+  2668→                    {spins.slice(-16).reverse().map((spin, idx) => {
+  2669→                      const num = spin.number;
+  2670→                      return (
+  2671→                        <motion.div
+  2672→                          key={`${num}-${idx}`}
+  2673→                          initial={{ scale: 0 }}
+  2674→                          animate={{ scale: 1 }}
+  2675→                          transition={{ delay: idx * 0.03 }}
+  2676→                          className="flex flex-col items-center gap-0.5"
+  2677→                        >
+  2678→                          <div className={`w-9 h-9 rounded-full flex items-center justify-center text-white font-bold text-xs shadow-md ${
+  2679→                            num === 0 ? 'bg-green-600' : isRed(num) ? 'bg-red-600' : 'bg-zinc-800'
+  2680→                          }`}>
+  2681→                            {num}
+  2682→                          </div>
+  2683→                          <ColorBadge color={getColor(num)} />
+  2684→                        </motion.div>
+  2685→                      );
+  2686→                    })}
+  2687→                  </div>
+  2688→                </CardContent>
+  2689→              </Card>
+  2690→            )}
+  2691→
+  2692→            {/* Prediction History Table */}
+  2693→            <Card className="border-gray-200 shadow-sm">
+  2694→              <CardHeader className="pb-2 pt-4 px-4">
+  2695→                <div className="flex items-center justify-between">
+  2696→                  <div>
+  2697→                    <CardTitle className="text-sm flex items-center gap-2">
+  2698→                      <History className="w-4 h-4 text-emerald-600" />
+  2699→                      Prediction History
+  2700→                    </CardTitle>
+  2701→                    <CardDescription className="text-xs">WIN / MISS tracking</CardDescription>
+  2702→                  </div>
+  2703→                  <Badge variant="outline" className="border-emerald-300 text-emerald-600 text-xs">
+  2704→                    Total: {history.length}
+  2705→                  </Badge>
+  2706→                </div>
+  2707→              </CardHeader>
+  2708→              <CardContent className="px-4 pb-4">
+  2709→                {history.length === 0 ? (
+  2710→                  <div className="text-center py-8 text-gray-500 text-sm">
+  2711→                    Enter numbers to see prediction history
+  2712→                  </div>
+  2713→                ) : (
+  2714→                  <ScrollArea className="max-h-96">
+  2715→                    <table className="w-full text-sm">
+  2716→                      <thead className="sticky top-0 bg-white z-10">
+  2717→                        <tr className="border-b border-gray-200">
+  2718→                          <th className="text-left py-2 px-2 text-gray-500 font-medium text-xs w-10">#</th>
+  2719→                          <th className="text-left py-2 px-2 text-gray-500 font-medium text-xs">Result</th>
+  2720→                          <th className="text-center py-2 px-2 text-gray-500 font-medium text-xs w-16">Score</th>
+  2721→                          <th className="text-center py-2 px-2 text-gray-500 font-medium text-xs w-14">Trig</th>
+  2722→                          <th className="text-center py-2 px-2 text-gray-500 font-medium text-xs w-28">Pred→Actual</th>
+  2723→                          <th className="text-center py-2 px-2 text-gray-500 font-medium text-xs w-14">Total</th>
+  2724→                          <th className="text-left py-2 px-2 text-gray-500 font-medium text-xs">Explanation</th>
+  2725→                        </tr>
+  2726→                      </thead>
+  2727→                      <tbody>
+  2728→                        {[...history].reverse().map((entry) => {
+  2729→                          const rowBg = entry.isWin ? 'bg-green-600' : 'bg-red-600';
+  2730→                          const textColor = 'text-white';
+  2731→                          const entryScore = entry.score ?? 0;
+  2732→                          const scoreDelta = entry.scoreDelta ?? (entry.isWin ? 1 : -1);
+  2733→                          const predColor = entry.predictedColor;
+  2734→                          const actColor = entry.actualColor ?? getColor(entry.triggerNumber);
+  2735→                          return (
+  2736→                            <motion.tr
+  2737→                              key={entry.uniqueId}
+  2738→                              initial={{ opacity: 0, x: -10 }}
+  2739→                              animate={{ opacity: 1, x: 0 }}
+  2740→                              className={`border-b ${entry.isWin ? 'border-green-500' : 'border-red-500'} ${rowBg}`}
+  2741→                            >
+  2742→                              <td className={`py-1.5 px-2 text-xs font-medium ${textColor} opacity-80`}>{entry.uniqueId}</td>
+  2743→                              <td className="py-1.5 px-2">
+  2744→                                <span className="inline-flex items-center gap-1 text-xs font-bold text-white">
+  2745→                                  {entry.isWin ? (
+  2746→                                    <CheckCircle2 className="w-3 h-3 text-white" />
+  2747→                                  ) : (
+  2748→                                    <XCircle className="w-3 h-3 text-white" />
+  2749→                                  )}
+  2750→                                  <span className="text-white">
+  2751→                                    {entry.result}
+  2752→                                  </span>
+  2753→                                  {entry.betAction && entry.betAction !== 'BET' && (
+  2754→                                    <span className="ml-1 px-1.5 py-0.5 bg-white/20 text-white rounded text-[9px] font-bold">
+  2755→                                      {entry.betAction}
+  2756→                                    </span>
+  2757→                                  )}
+  2758→                                </span>
+  2759→                              </td>
+  2760→                              <td className="text-center py-1.5 px-2">
+  2761→                                <span className={`inline-flex flex-col items-center justify-center leading-none`}>
+  2762→                                  <span className={`text-xs font-bold ${scoreDelta > 0 ? 'text-emerald-200' : 'text-rose-200'}`}>
+  2763→                                    {scoreDelta > 0 ? `+${scoreDelta}` : scoreDelta}
+  2764→                                  </span>
+  2765→                                  <span className="text-[10px] font-semibold text-white opacity-90 mt-0.5">
+  2766→                                    {entryScore > 0 ? `+${entryScore}` : entryScore}
+  2767→                                  </span>
+  2768→                                </span>
+  2769→                              </td>
+  2770→                              <td className="text-center py-1.5 px-2">
+  2771→                                <span className={`inline-flex items-center justify-center w-7 h-7 rounded-full text-xs font-bold text-white ${
+  2772→                                  entry.triggerNumber === 0 ? 'bg-green-800' : isRed(entry.triggerNumber) ? 'bg-red-800' : 'bg-zinc-800'
+  2773→                                }`}>
+  2774→                                  {entry.triggerNumber}
+  2775→                                </span>
+  2776→                              </td>
+  2777→                              <td className="text-center py-1.5 px-2">
+  2778→                                <span className="inline-flex items-center gap-1">
+  2779→                                  <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${colorChipClass(predColor)}`}>{colorLabelStr(predColor)}</span>
+  2780→                                  <span className="text-white/60 text-[10px]">→</span>
+  2781→                                  <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${colorChipClass(actColor)}`}>{colorLabelStr(actColor)}</span>
+  2782→                                </span>
+  2783→                              </td>
+  2784→                              <td className={`text-center py-1.5 px-2 text-xs ${textColor} opacity-80`}>{entry.totalNumber}</td>
+  2785→                              <td className={`py-1.5 px-2 text-xs ${textColor} opacity-90 truncate max-w-[200px]`}>
+  2786→                                {entry.explanation}
+  2787→                                {entry.combinedSource && (
+  2788→                                  <span className="ml-1 text-white/60 text-[9px]">
+  2789→                                    [{entry.combinedSource}]
+  2790→                                  </span>
+  2791→                                )}
+  2792→                              </td>
+  2793→                            </motion.tr>
+  2794→                          );
+  2795→                        })}
+  2796→                      </tbody>
+  2797→                    </table>
+  2798→                  </ScrollArea>
+  2799→                )}
+  2800→              </CardContent>
+  2801→            </Card>
+  2802→          </TabsContent>
+  2803→
+  2804→          {/* ---- STATISTICS TAB ---- */}
+  2805→          <TabsContent value="statistics" className="space-y-4">
+  2806→            {/* All-Time Persistent Stats */}
+  2807→            {persistentStats && (
+  2808→              <Card className="border-teal-200 shadow-sm">
+  2809→                <CardHeader className="pb-2 pt-4 px-4">
+  2810→                  <CardTitle className="text-sm flex items-center gap-2">
+  2811→                    <Trophy className="w-4 h-4 text-teal-600" />
+  2812→                    All-Time Statistics
+  2813→                    <Badge className="text-[10px] bg-teal-100 text-teal-700 border border-teal-300 ml-auto">
+  2814→                      Persistent
+  2815→                    </Badge>
+  2816→                  </CardTitle>
+  2817→                  <CardDescription className="text-xs">Cumulative statistics across all sessions — saved to database</CardDescription>
+  2818→                </CardHeader>
+  2819→                <CardContent className="px-4 pb-4">
+  2820→                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+  2821→                    <div className="bg-teal-50 rounded-lg p-2 text-center">
+  2822→                      <p className="text-lg font-bold text-teal-700">{persistentStats.totalSpins}</p>
+  2823→                      <p className="text-[9px] text-teal-600">Total Spins</p>
+  2824→                    </div>
+  2825→                    <div className="bg-emerald-50 rounded-lg p-2 text-center">
+  2826→                      <p className="text-lg font-bold text-emerald-700">{persistentStats.totalPredictions}</p>
+  2827→                      <p className="text-[9px] text-emerald-600">Total Predictions</p>
+  2828→                    </div>
+  2829→                    <div className="bg-amber-50 rounded-lg p-2 text-center">
+  2830→                      <p className="text-lg font-bold text-amber-700">{(persistentStats.globalWinRate * 100).toFixed(1)}%</p>
+  2831→                      <p className="text-[9px] text-amber-600">Global Win Rate</p>
+  2832→                    </div>
+  2833→                    <div className="bg-purple-50 rounded-lg p-2 text-center">
+  2834→                      <p className="text-lg font-bold text-purple-700">{persistentStats.totalPatternsLearned}</p>
+  2835→                      <p className="text-[9px] text-purple-600">Patterns Learned</p>
+  2836→                    </div>
+  2837→                    <div className="bg-orange-50 rounded-lg p-2 text-center">
+  2838→                      <p className="text-lg font-bold text-orange-700">{persistentStats.totalMissPatterns}</p>
+  2839→                      <p className="text-[9px] text-orange-600">Miss Patterns</p>
+  2840→                    </div>
+  2841→                    <div className="bg-rose-50 rounded-lg p-2 text-center">
+  2842→                      <p className="text-sm font-bold text-rose-700">{persistentStats.bestSystem || '—'}</p>
+  2843→                      <p className="text-[9px] text-rose-600">Best System</p>
+  2844→                    </div>
+  2845→                  </div>
+  2846→                  {historicalSpinsLoaded > 0 && (
+  2847→                    <div className="mt-2 flex items-center gap-2 bg-teal-50 rounded-md p-2">
+  2848→                      <Timer className="w-3 h-3 text-teal-600 shrink-0" />
+  2849→                      <span className="text-[10px] text-teal-700">
+  2850→                        Includes {historicalSpinsLoaded} historical spins loaded from previous sessions
+  2851→                      </span>
+  2852→                    </div>
+  2853→                  )}
+  2854→                </CardContent>
+  2855→              </Card>
+  2856→            )}
+  2857→
+  2858→            {/* Dozen Distribution */}
+  2859→            <Card className="border-gray-200 shadow-sm">
+  2860→              <CardHeader className="pb-2 pt-4 px-4">
+  2861→                <CardTitle className="text-sm flex items-center gap-2">
+  2862→                  <BarChart3 className="w-4 h-4 text-emerald-600" />
+  2863→                  Color Distribution
+  2864→                </CardTitle>
+  2865→              </CardHeader>
+  2866→              <CardContent className="px-4 pb-4 space-y-3">
+  2867→                {(['red', 'black', 'green'] as SpinColor[]).map(c => {
+  2868→                  const count = colorDistribution[c] || 0;
+  2869→                  const pct = totalColorSpins > 0 ? (count / totalColorSpins) * 100 : 0;
+  2870→                  return (
+  2871→                    <div key={c} className="space-y-1">
+  2872→                      <div className="flex items-center justify-between text-xs">
+  2873→                        <span className="font-medium flex items-center gap-2">
+  2874→                          <ColorBadge color={c} size="sm" />
+  2875→                          <span className="text-gray-600">{colorLabelStr(c)}</span>
+  2876→                        </span>
+  2877→                        <span className="text-gray-500">{count} ({pct.toFixed(1)}%)</span>
+  2878→                      </div>
+  2879→                      <div className="relative h-3 bg-gray-100 rounded-full overflow-hidden">
+  2880→                        <motion.div
+  2881→                          initial={{ width: 0 }}
+  2882→                          animate={{ width: `${pct}%` }}
+  2883→                          transition={{ duration: 0.5, ease: 'easeOut' }}
+  2884→                          className={`absolute inset-y-0 left-0 rounded-full ${colorSolid(c)}`}
+  2885→                        />
+  2886→                      </div>
+  2887→                    </div>
+  2888→                  );
+  2889→                })}
+  2890→              </CardContent>
+  2891→            </Card>
+  2892→
+  2893→            {/* AI Accuracy Target */}
+  2894→            <Card className="border-gray-200 shadow-sm">
+  2895→              <CardHeader className="pb-2 pt-4 px-4">
+  2896→                <CardTitle className="text-sm flex items-center gap-2">
+  2897→                  <Target className="w-4 h-4 text-amber-600" />
+  2898→                  AI Accuracy Target
+  2899→                </CardTitle>
+  2900→              </CardHeader>
+  2901→              <CardContent className="px-4 pb-4">
+  2902→                <div className="flex items-center justify-center py-4">
+  2903→                  <div className="text-center">
+  2904→                    <motion.p
+  2905→                      key={winRatePercent}
+  2906→                      initial={{ scale: 0.8 }}
+  2907→                      animate={{ scale: 1 }}
+  2908→                      className={`text-5xl font-black ${
+  2909→                        parseFloat(winRatePercent) >= 66.6 ? 'text-emerald-600'
+  2910→                        : parseFloat(winRatePercent) >= 50 ? 'text-amber-600'
+  2911→                        : 'text-rose-600'
+  2912→                      }`}
+  2913→                    >
+  2914→                      {winRatePercent}%
+  2915→                    </motion.p>
+  2916→                    <p className="text-xs text-gray-500 mt-2">Target: 66.6%+ (2-dozen coverage)</p>
+  2917→                    <div className="mt-3 flex items-center justify-center gap-4 text-xs">
+  2918→                      <span className="text-emerald-600 font-medium">
+  2919→                        <CheckCircle2 className="w-3 h-3 inline mr-1" />
+  2920→                        {stats.combined.correct} Wins
+  2921→                      </span>
+  2922→                      <span className="text-rose-600 font-medium">
+  2923→                        <XCircle className="w-3 h-3 inline mr-1" />
+  2924→                        {stats.combined.total - stats.combined.correct} Losses
+  2925→                      </span>
+  2926→                    </div>
+  2927→                  </div>
+  2928→                </div>
+  2929→              </CardContent>
+  2930→            </Card>
+  2931→
+  2932→            {/* System Comparison */}
+  2933→            <Card className="border-gray-200 shadow-sm">
+  2934→              <CardHeader className="pb-2 pt-4 px-4">
+  2935→                <CardTitle className="text-sm flex items-center gap-2">
+  2936→                  <Gauge className="w-4 h-4 text-emerald-600" />
+  2937→                  System Comparison
+  2938→                </CardTitle>
+  2939→              </CardHeader>
+  2940→              <CardContent className="px-4 pb-4">
+  2941→                <ScrollArea className="max-h-64">
+  2942→                  <table className="w-full text-sm">
+  2943→                    <thead className="sticky top-0 bg-white">
+  2944→                      <tr className="border-b border-gray-200">
+  2945→                        <th className="text-left py-2 px-2 text-xs font-medium text-gray-500">System</th>
+  2946→                        <th className="text-center py-2 px-2 text-xs font-medium text-gray-500">Total</th>
+  2947→                        <th className="text-center py-2 px-2 text-xs font-medium text-gray-500">Correct</th>
+  2948→                        <th className="text-center py-2 px-2 text-xs font-medium text-gray-500">Win Rate</th>
+  2949→                        <th className="text-center py-2 px-2 text-xs font-medium text-gray-500">Streak</th>
+  2950→                        <th className="text-center py-2 px-2 text-xs font-medium text-gray-500">Best</th>
+  2951→                      </tr>
+  2952→                    </thead>
+  2953→                    <tbody>
+  2954→                      {([
+  2955→                        { name: 'Combined', stat: stats.combined, color: 'bg-emerald-500' },
+  2956→                        { name: 'System 1', stat: stats.system1, color: 'bg-emerald-400' },
+  2957→                        { name: 'System 2', stat: stats.system2, color: 'bg-amber-400' },
+  2958→                        { name: 'System 3', stat: stats.system3, color: 'bg-rose-400' },
+  2959→                      ]).map(row => (
+  2960→                        <tr key={row.name} className="border-b border-gray-100">
+  2961→                          <td className="py-2 px-2 text-xs font-medium">
+  2962→                            <span className={`inline-block w-2 h-2 rounded-full ${row.color} mr-1.5`} />
+  2963→                            {row.name}
+  2964→                          </td>
+  2965→                          <td className="text-center py-2 px-2 text-xs">{row.stat.total}</td>
+  2966→                          <td className="text-center py-2 px-2 text-xs">{row.stat.correct}</td>
+  2967→                          <td className="text-center py-2 px-2 text-xs font-bold">
+  2968→                            {row.stat.total > 0 ? ((row.stat.correct / row.stat.total) * 100).toFixed(1) + '%' : '—'}
+  2969→                          </td>
+  2970→                          <td className="text-center py-2 px-2 text-xs">{row.stat.streak}</td>
+  2971→                          <td className="text-center py-2 px-2 text-xs font-medium text-amber-600">{row.stat.bestStreak}</td>
+  2972→                        </tr>
+  2973→                      ))}
+  2974→                    </tbody>
+  2975→                  </table>
+  2976→                </ScrollArea>
+  2977→              </CardContent>
+  2978→            </Card>
+  2979→          </TabsContent>
+  2980→
+  2981→          {/* ---- AI SYSTEMS TAB ---- */}
+  2982→          <TabsContent value="systems" className="space-y-4">
+  2983→            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3">
+  2984→              {/* Bayesian Engine */}
+  2985→              <AISystemCard
+  2986→                icon={Brain}
+  2987→                title="Bayesian Engine"
+  2988→                metric={`Evidence: ${bayesianEvidence} observations`}
+  2989→                status={bayesianEvidence >= 5 ? 'Active' : 'Warming Up'}
+  2990→                statusColor={bayesianEvidence >= 5 ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}
+  2991→              />
+  2992→              {/* Markov Chain */}
+  2993→              <AISystemCard
+  2994→                icon={Waves}
+  2995→                title="Markov Chain"
+  2996→                metric={`${totalSpins} transitions tracked`}
+  2997→                status={totalSpins >= 3 ? 'Active' : 'Waiting'}
+  2998→                statusColor={totalSpins >= 3 ? 'bg-emerald-100 text-emerald-700' : 'bg-gray-100 text-gray-500'}
+  2999→              />
+  3000→              {/* Gap Analyzer */}
+  3001→              <AISystemCard
+  3002→                icon={Filter}
+  3003→                title="Gap Analyzer"
+  3004→                metric={`Coldest: ${(colorDistribution.red <= colorDistribution.black ? 'RED' : 'BLACK')} (${Math.min(colorDistribution.red, colorDistribution.black)} hits)`}
+  3005→                status={totalSpins >= 5 ? 'Active' : 'Waiting'}
+  3006→                statusColor={totalSpins >= 5 ? 'bg-emerald-100 text-emerald-700' : 'bg-gray-100 text-gray-500'}
+  3007→              />
+  3008→              {/* Oscillation Detector */}
+  3009→              <AISystemCard
+  3010→                icon={Activity}
+  3011→                title="Oscillation Detector"
+  3012→                metric="AB/ABA/ABAB patterns"
+  3013→                status={oscillationDetected ? 'Detected' : 'Scanning'}
+  3014→                statusColor={oscillationDetected ? 'bg-emerald-100 text-emerald-700' : 'bg-gray-100 text-gray-500'}
+  3015→              />
+  3016→              {/* Chi-Square */}
+  3017→              <AISystemCard
+  3018→                icon={BarChart3}
+  3019→                title="Chi-Square Test"
+  3020→                metric="Goodness of fit analysis"
+  3021→                status={chiSquareSignificant ? 'Significant' : 'Normal'}
+  3022→                statusColor={chiSquareSignificant ? 'bg-amber-100 text-amber-700' : 'bg-gray-100 text-gray-500'}
+  3023→              />
+  3024→              {/* Entropy */}
+  3025→              <AISystemCard
+  3026→                icon={Eye}
+  3027→                title="Entropy Analyzer"
+  3028→                metric={`Score: ${entropyScore.toFixed(3)} bits`}
+  3029→                status={
+  3030→                  entropyScore < 1.1 ? 'Low Noise'
+  3031→                  : entropyScore < 1.4 ? 'Medium'
+  3032→                  : 'High Noise'
+  3033→                }
+  3034→                statusColor={
+  3035→                  entropyScore < 1.1 ? 'bg-emerald-100 text-emerald-700'
+  3036→                  : entropyScore < 1.4 ? 'bg-amber-100 text-amber-700'
+  3037→                  : 'bg-rose-100 text-rose-700'
+  3038→                }
+  3039→              />
+  3040→              {/* Meta-Learner */}
+  3041→              <AISystemCard
+  3042→                icon={Sparkles}
+  3043→                title="Meta-Learner"
+  3044→                metric={`Best: ${metaBestSystem}`}
+  3045→                status={totalSpins >= 10 ? 'Learning' : 'Collecting'}
+  3046→                statusColor={totalSpins >= 10 ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}
+  3047→              />
+  3048→              {/* Anomaly Detector */}
+  3049→              <AISystemCard
+  3050→                icon={AlertCircle}
+  3051→                title="Anomaly Detector"
+  3052→                metric="Performance monitoring"
+  3053→                status={anomalyDetected ? 'ANOMALY' : 'Normal'}
+  3054→                statusColor={anomalyDetected ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700'}
+  3055→              />
+  3056→            </div>
+  3057→
+  3058→            {/* Additional System Info */}
+  3059→            <Card className="border-gray-200 shadow-sm">
+  3060→              <CardHeader className="pb-2 pt-4 px-4">
+  3061→                <CardTitle className="text-sm flex items-center gap-2">
+  3062→                  <Shield className="w-4 h-4 text-emerald-600" />
+  3063→                  All 19 Active Systems
+  3064→                </CardTitle>
+  3065→                <CardDescription className="text-xs">Complete AI prediction subsystem list</CardDescription>
+  3066→              </CardHeader>
+  3067→              <CardContent className="px-4 pb-4">
+  3068→                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+  3069→                  {[
+  3070→                    { name: 'BEEM Pattern System', active: true },
+  3071→                    { name: 'Two-Dozen Pattern', active: true },
+  3072→                    { name: 'Same-Dozen Pattern', active: true },
+  3073→                    { name: 'Deep4 Pattern System', active: true },
+  3074→                    { name: '1st Order Markov Chain', active: totalSpins >= 2 },
+  3075→                    { name: '2nd Order Markov Chain', active: totalSpins >= 3 },
+  3076→                    { name: 'Bayesian Inference', active: bayesianEvidence >= 5 },
+  3077→                    { name: 'Gap Analysis Engine', active: totalSpins >= 3 },
+  3078→                    { name: 'Streak Detection', active: totalSpins >= 3 },
+  3079→                    { name: 'Oscillation Detector', active: totalSpins >= 4 },
+  3080→                    { name: 'Chi-Square Test', active: totalSpins >= 10 },
+  3081→                    { name: 'Meta-Learner', active: totalSpins >= 5 },
+  3082→                    { name: 'Ensemble Fusion (Borda)', active: totalSpins >= 3 },
+  3083→                    { name: 'Entropy Filter', active: totalSpins >= 3 },
+  3084→                    { name: 'Confidence Calibrator', active: totalSpins >= 5 },
+  3085→                    { name: 'Anomaly Detector', active: totalSpins >= 10 },
+  3086→                    { name: 'Noise Reduction Filter', active: totalSpins >= 5 },
+  3087→                    { name: 'EMA Weights', active: totalSpins >= 2 },
+  3088→                    { name: 'Recovery Mode', active: totalSpins >= 3 },
+  3089→                  ].map((sys, idx) => (
+  3090→                    <div key={idx} className="flex items-center gap-2 py-1 px-2 rounded text-xs">
+  3091→                      <span className={`w-2 h-2 rounded-full shrink-0 ${sys.active ? 'bg-emerald-500' : 'bg-gray-300'}`} />
+  3092→                      <span className={sys.active ? 'text-gray-700 font-medium' : 'text-gray-400'}>
+  3093→                        {sys.name}
+  3094→                      </span>
+  3095→                      {sys.active ? (
+  3096→                        <CheckCircle2 className="w-3 h-3 text-emerald-500 ml-auto shrink-0" />
+  3097→                      ) : (
+  3098→                        <Minus className="w-3 h-3 text-gray-300 ml-auto shrink-0" />
+  3099→                      )}
+
+[showing lines 2300-3099 of 4848; use offset=3100 with limit to continue reading]

@@ -1,0 +1,602 @@
+     1→                      <CloudOff className="w-4 h-4 text-amber-600 shrink-0" />
+     2→                    ) : (
+     3→                      <Server className="w-4 h-4 text-rose-600 shrink-0" />
+     4→                    )}
+     5→                    <CardTitle className="text-sm">Supabase Online Learning Setup</CardTitle>
+     6→
+     7→                    {/* Status badge */}
+     8→                    {supabaseStatus?.connected && supabaseStatus.current_db_type === 'supabase' && (
+     9→                      <Badge className="text-[10px] bg-emerald-100 text-emerald-700 border border-emerald-300">
+    10→                        🟢 ONLINE Supabase
+    11→                      </Badge>
+    12→                    )}
+    13→                    {supabaseStatus?.connected && supabaseStatus.current_db_type === 'sqlite' && (
+    14→                      <Badge className="text-[10px] bg-amber-100 text-amber-700 border border-amber-300">
+    15→                        🟡 Local SQLite
+    16→                      </Badge>
+    17→                    )}
+    18→                    {!supabaseStatus?.connected && (
+    19→                      <Badge className="text-[10px] bg-rose-100 text-rose-700 border border-rose-300">
+    20→                        ⚠️ Service Offline
+    21→                      </Badge>
+    22→                    )}
+    23→
+    24→                    <Badge
+    25→                      className="ml-auto text-[10px] bg-gray-100 text-gray-600 border border-gray-200 cursor-pointer select-none"
+    26→                    >
+    27→                      {supabaseSetupOpen ? (
+    28→                        <><ChevronUp className="w-3 h-3 mr-1" />Hide</>
+    29→                      ) : (
+    30→                        <><ChevronDown className="w-3 h-3 mr-1" />Show details</>
+    31→                      )}
+    32→                    </Badge>
+    33→                  </div>
+    34→                  <CardDescription className="text-xs text-gray-500">
+    35→                    XGBoost AI service uses Supabase to persist miss/hit patterns across sessions and devices.
+    36→                    {!supabaseStatus?.connected
+    37→                      ? ' Service is currently offline — start it from mini-services/xgboost-service/.'
+    38→                      : supabaseStatus.current_db_type === 'sqlite'
+    39→                      ? ' Currently using local SQLite — set up Supabase for cross-device learning.'
+    40→                      : ' Connected to Supabase — your learning data is synced online.'}
+    41→                  </CardDescription>
+    42→                </CardHeader>
+    43→              </button>
+    44→            </CollapsibleTrigger>
+    45→
+    46→            <CollapsibleContent>
+    47→              <CardContent className="px-4 pb-4 space-y-3">
+    48→                {/* Status info grid */}
+    49→                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+    50→                  <div className="flex items-center gap-2 p-2 rounded-md bg-white border border-gray-200">
+    51→                    <span className="text-gray-500 shrink-0">Supabase URL:</span>
+    52→                    <span className="font-mono text-[11px] truncate flex-1">
+    53→                      {supabaseStatus?.supabase_url ? (
+    54→                        supabaseStatus.supabase_url
+    55→                      ) : (
+    56→                        <span className="text-rose-600">not set in .env</span>
+    57→                      )}
+    58→                    </span>
+    59→                  </div>
+    60→                  <div className="flex items-center gap-2 p-2 rounded-md bg-white border border-gray-200">
+    61→                    <span className="text-gray-500 shrink-0">Credentials:</span>
+    62→                    {supabaseStatus?.credentials_set ? (
+    63→                      <span className="text-emerald-700 font-medium flex items-center gap-1">
+    64→                        <CheckCircle2 className="w-3 h-3" />URL + anon key set
+    65→                      </span>
+    66→                    ) : (
+    67→                      <span className="text-rose-700 font-medium flex items-center gap-1">
+    68→                        <XCircle className="w-3 h-3" />Missing in .env
+    69→                      </span>
+    70→                    )}
+    71→                  </div>
+    72→                  <div className="flex items-center gap-2 p-2 rounded-md bg-white border border-gray-200">
+    73→                    <span className="text-gray-500 shrink-0">Tables:</span>
+    74→                    {supabaseStatus?.tables_exist ? (
+    75→                      <span className="text-emerald-700 font-medium flex items-center gap-1">
+    76→                        <CheckCircle2 className="w-3 h-3" />All 5 xgb_* exist
+    77→                      </span>
+    78→                    ) : supabaseStatus?.credentials_set ? (
+    79→                      <span className="text-rose-700 font-medium flex items-center gap-1">
+    80→                        <XCircle className="w-3 h-3" />
+    81→                        Missing {supabaseStatus.missing_tables?.length ?? 0} of 5
+    82→                      </span>
+    83→                    ) : (
+    84→                      <span className="text-gray-500">— (add credentials first)</span>
+    85→                    )}
+    86→                  </div>
+    87→                  <div className="flex items-center gap-2 p-2 rounded-md bg-white border border-gray-200">
+    88→                    <span className="text-gray-500 shrink-0">DB Password:</span>
+    89→                    {supabaseStatus?.db_password_set ? (
+    90→                      <span className="text-emerald-700 font-medium flex items-center gap-1">
+    91→                        <CheckCircle2 className="w-3 h-3" />Set in env
+    92→                      </span>
+    93→                    ) : (
+    94→                      <span className="text-amber-700 font-medium flex items-center gap-1">
+    95→                        <Lock className="w-3 h-3" />Not in env (use Option A)
+    96→                      </span>
+    97→                    )}
+    98→                  </div>
+    99→                </div>
+   100→
+   101→                {/* Missing tables list */}
+   102→                {supabaseStatus?.missing_tables && supabaseStatus.missing_tables.length > 0 && (
+   103→                  <Alert className="bg-amber-50 border-amber-200">
+   104→                    <AlertCircle className="w-4 h-4 text-amber-600" />
+   105→                    <AlertTitle className="text-amber-800">Missing Supabase tables</AlertTitle>
+   106→                    <AlertDescription className="text-amber-700">
+   107→                      <div className="flex flex-wrap gap-1 mt-1">
+   108→                        {supabaseStatus.missing_tables.map(t => (
+   109→                          <span
+   110→                            key={t}
+   111→                            className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-800"
+   112→                          >
+   113→                            {t}
+   114→                          </span>
+   115→                        ))}
+   116→                      </div>
+   117→                    </AlertDescription>
+   118→                  </Alert>
+   119→                )}
+   120→
+   121→                {/* Setup hint from service */}
+   122→                {supabaseStatus?.setup_hint && (
+   123→                  <Alert className="bg-slate-50 border-slate-200">
+   124→                    <Lightbulb className="w-4 h-4 text-slate-600" />
+   125→                    <AlertDescription className="text-slate-700 text-xs">
+   126→                      {supabaseStatus.setup_hint}
+   127→                    </AlertDescription>
+   128→                  </Alert>
+   129→                )}
+   130→
+   131→                {/* Setup message (success / error / info) */}
+   132→                {setupMessage && (
+   133→                  <Alert
+   134→                    className={
+   135→                      setupMessage.type === 'success'
+   136→                        ? 'bg-emerald-50 border-emerald-200'
+   137→                        : setupMessage.type === 'error'
+   138→                        ? 'bg-rose-50 border-rose-200'
+   139→                        : 'bg-teal-50 border-teal-200'
+   140→                    }
+   141→                  >
+   142→                    {setupMessage.type === 'success' ? (
+   143→                      <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+   144→                    ) : setupMessage.type === 'error' ? (
+   145→                      <XCircle className="w-4 h-4 text-rose-600" />
+   146→                    ) : (
+   147→                      <Sparkles className="w-4 h-4 text-teal-600" />
+   148→                    )}
+   149→                    <AlertDescription
+   150→                      className={`text-xs font-medium ${
+   151→                        setupMessage.type === 'success'
+   152→                          ? 'text-emerald-700'
+   153→                          : setupMessage.type === 'error'
+   154→                          ? 'text-rose-700'
+   155→                          : 'text-teal-700'
+   156→                      }`}
+   157→                    >
+   158→                      {setupMessage.text}
+   159→                    </AlertDescription>
+   160→                  </Alert>
+   161→                )}
+   162→
+   163→                {/* Setup options — shown when tables are missing AND credentials are configured */}
+   164→                {supabaseStatus?.connected &&
+   165→                  supabaseStatus.credentials_set &&
+   166→                  !supabaseStatus.tables_exist && (
+   167→                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+   168→                      {/* Option A: Auto-create tables with DB password */}
+   169→                      <div className="space-y-2 p-3 rounded-lg bg-white border border-gray-200">
+   170→                        <div className="flex items-center gap-2">
+   171→                          <KeyRound className="w-4 h-4 text-emerald-600 shrink-0" />
+   172→                          <p className="text-xs font-semibold text-gray-700">
+   173→                            Option A — Auto-create tables
+   174→                          </p>
+   175→                        </div>
+   176→                        <p className="text-[11px] text-gray-500 leading-relaxed">
+   177→                          Enter your Supabase DB password. The xgboost-service will connect directly via
+   178→                          psycopg2 and run <code className="font-mono text-[10px] bg-gray-100 px-1 rounded">supabase-schema.sql</code> for you.
+   179→                        </p>
+   180→                        <div className="space-y-1">
+   181→                          <Label htmlFor="supabase-db-password" className="text-[11px] text-gray-600">
+   182→                            Supabase DB Password
+   183→                          </Label>
+   184→                          <Input
+   185→                            id="supabase-db-password"
+   186→                            type="password"
+   187→                            placeholder="••••••••••••"
+   188→                            value={dbPassword}
+   189→                            onChange={e => setDbPassword(e.target.value)}
+   190→                            disabled={creatingTables}
+   191→                            className="h-8 text-xs"
+   192→                            autoComplete="off"
+   193→                          />
+   194→                          <p className="text-[10px] text-gray-400">
+   195→                            Find it in Supabase Dashboard → Project Settings → Database → Database password
+   196→                          </p>
+   197→                        </div>
+   198→                        <Button
+   199→                          onClick={handleCreateSupabaseTables}
+   200→                          disabled={creatingTables || !dbPassword.trim()}
+   201→                          className="w-full bg-emerald-600 hover:bg-emerald-700 text-white text-xs h-8"
+   202→                          size="sm"
+   203→                        >
+   204→                          {creatingTables ? (
+   205→                            <>
+   206→                              <div className="w-3 h-3 border-2 border-white border-t-transparent rounded-full animate-spin mr-1" />
+   207→                              Creating tables...
+   208→                            </>
+   209→                          ) : (
+   210→                            <>
+   211→                              <Zap className="w-3 h-3 mr-1" />
+   212→                              Create Tables
+   213→                            </>
+   214→                          )}
+   215→                        </Button>
+   216→                      </div>
+   217→
+   218→                      {/* Option B: Copy SQL to clipboard */}
+   219→                      <div className="space-y-2 p-3 rounded-lg bg-white border border-gray-200">
+   220→                        <div className="flex items-center gap-2">
+   221→                          <Clipboard className="w-4 h-4 text-amber-600 shrink-0" />
+   222→                          <p className="text-xs font-semibold text-gray-700">
+   223→                            Option B — Run SQL manually
+   224→                          </p>
+   225→                        </div>
+   226→                        <p className="text-[11px] text-gray-500 leading-relaxed">
+   227→                          Copy the schema SQL and paste it into the Supabase Dashboard SQL Editor. Useful if
+   228→                          you don&apos;t want to share your DB password with the service.
+   229→                        </p>
+   230→                        <ol className="text-[11px] text-gray-600 space-y-0.5 list-decimal list-inside pl-1">
+   231→                          <li>Open Supabase Dashboard</li>
+   232→                          <li>
+   233→                            <span className="font-medium">SQL Editor</span> → <span className="font-medium">New Query</span>
+   234→                          </li>
+   235→                          <li>Paste the SQL (button below)</li>
+   236→                          <li>Click <span className="font-medium">Run</span> (Ctrl+Enter)</li>
+   237→                        </ol>
+   238→                        <Button
+   239→                          onClick={handleCopySqlToClipboard}
+   240→                          disabled={copyingSql}
+   241→                          variant="outline"
+   242→                          className="w-full border-amber-300 text-amber-700 hover:bg-amber-50 text-xs h-8"
+   243→                          size="sm"
+   244→                        >
+   245→                          {copyingSql ? (
+   246→                            <>
+   247→                              <div className="w-3 h-3 border-2 border-amber-600 border-t-transparent rounded-full animate-spin mr-1" />
+   248→                              Copying...
+   249→                            </>
+   250→                          ) : (
+   251→                            <>
+   252→                              <Copy className="w-3 h-3 mr-1" />
+   253→                              Copy SQL to Clipboard
+   254→                            </>
+   255→                          )}
+   256→                        </Button>
+   257→                      </div>
+   258→                    </div>
+   259→                  )}
+   260→
+   261→                {/* Setup instructions when credentials are not yet set */}
+   262→                {supabaseStatus?.connected && !supabaseStatus.credentials_set && (
+   263→                  <Alert className="bg-amber-50 border-amber-200">
+   264→                    <AlertCircle className="w-4 h-4 text-amber-600" />
+   265→                    <AlertTitle className="text-amber-800">Step 1: Add your Supabase credentials</AlertTitle>
+   266→                    <AlertDescription className="text-amber-700 text-xs space-y-1">
+   267→                      <p>
+   268→                        Edit <code className="font-mono text-[10px] bg-amber-100 px-1 rounded">/home/z/my-project/.env</code> and add:
+   269→                      </p>
+   270→                      <pre className="font-mono text-[10px] bg-amber-100 p-2 rounded overflow-x-auto">
+   271→{`NEXT_PUBLIC_SUPABASE_URL=https://xxxxx.supabase.co
+   272→NEXT_PUBLIC_SUPABASE_ANON_KEY=eyJhbGc...`}
+   273→                      </pre>
+   274→                      <p className="pt-1">
+   275→                        Then restart the xgboost-service. After that, come back here to create the tables.
+   276→                      </p>
+   277→                    </AlertDescription>
+   278→                  </Alert>
+   279→                )}
+   280→
+   281→                {/* Service offline message — with full setup guide */}
+   282→                {!supabaseStatus?.connected && (
+   283→                  <div className="space-y-3">
+   284→                    <Alert className="bg-rose-50 border-rose-200">
+   285→                      <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
+   286→                      <AlertTitle className="text-rose-800">xgboost-service not reachable (port 3030)</AlertTitle>
+   287→                      <AlertDescription className="text-rose-700 text-xs">
+   288→                        {supabaseStatus?.message || 'The Python AI service is not running. Follow the 3 steps below to start it.'}
+   289→                      </AlertDescription>
+   290→                    </Alert>
+   291→
+   292→                    {/* Step-by-step setup guide */}
+   293→                    <div className="rounded-lg border border-rose-200 bg-white p-3 space-y-3">
+   294→                      <p className="text-xs font-semibold text-gray-700 flex items-center gap-1.5">
+   295→                        <Sparkles className="w-3.5 h-3.5 text-rose-500" />
+   296→                        3-Step Setup Guide
+   297→                      </p>
+   298→
+   299→                      {/* Step 1: Python */}
+   300→                      <div className="flex gap-2">
+   301→                        <span className="shrink-0 w-5 h-5 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold flex items-center justify-center">1</span>
+   302→                        <div className="flex-1 min-w-0">
+   303→                          <p className="text-xs font-medium text-gray-700">Install Python 3.12 (stable)</p>
+   304→                          <p className="text-[11px] text-gray-500 leading-relaxed mt-0.5">
+   305→                            Python 3.14+ / beta versions do <span className="font-semibold">not</span> have wheels for numpy/xgboost and will fail.
+   306→                            Download from:{' '}
+   307→                            <a href="https://www.python.org/downloads/release/python-3120/" target="_blank" rel="noopener noreferrer" className="text-blue-600 underline hover:text-blue-800">
+   308→                              python.org/downloads/release/python-3120
+   309→                            </a>
+   310→                          </p>
+   311→                          <p className="text-[11px] text-gray-500 mt-0.5">
+   312→                            During install, <span className="font-semibold">CHECK</span> “Add Python to PATH”.
+   313→                          </p>
+   314→                        </div>
+   315→                      </div>
+   316→
+   317→                      {/* Step 2: .env */}
+   318→                      <div className="flex gap-2">
+   319→                        <span className="shrink-0 w-5 h-5 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold flex items-center justify-center">2</span>
+   320→                        <div className="flex-1 min-w-0">
+   321→                          <p className="text-xs font-medium text-gray-700">
+   322→                            Add Supabase credentials to <code className="font-mono text-[10px] bg-gray-100 px-1 rounded">.env</code>
+   323→                          </p>
+   324→                          <p className="text-[11px] text-gray-500 leading-relaxed mt-0.5">
+   325→                            Open the project folder → edit <code className="font-mono text-[10px] bg-gray-100 px-1 rounded">.env</code> → paste these 3 lines with your values from{' '}
+   326→                            <a href="https://supabase.com/dashboard/project/_/settings/api" target="_blank" rel="noopener noreferrer" className="text-blue-600 underline hover:text-blue-800">
+   327→                              Supabase Dashboard → Settings → API
+   328→                            </a>:
+   329→                          </p>
+   330→                          <pre className="font-mono text-[10px] bg-gray-900 text-gray-100 p-2 rounded mt-1 overflow-x-auto leading-relaxed">
+   331→{`NEXT_PUBLIC_SUPABASE_URL=https://YOUR-PROJECT.supabase.co
+   332→NEXT_PUBLIC_SUPABASE_ANON_KEY=eyJhbGc...your-service-role-key
+   333→SUPABASE_SERVICE_ROLE_KEY=eyJhbGc...same-key-as-above`}
+   334→                          </pre>
+   335→                          <p className="text-[10px] text-gray-400 mt-1">
+   336→                            Use the <span className="font-semibold">service_role</span> key (not the anon key) — it bypasses RLS.
+   337→                          </p>
+   338→                        </div>
+   339→                      </div>
+   340→
+   341→                      {/* Step 3: Run SQL + start */}
+   342→                      <div className="flex gap-2">
+   343→                        <span className="shrink-0 w-5 h-5 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold flex items-center justify-center">3</span>
+   344→                        <div className="flex-1 min-w-0">
+   345→                          <p className="text-xs font-medium text-gray-700">Run SQL schema + start the service</p>
+   346→                          <ol className="text-[11px] text-gray-500 leading-relaxed mt-0.5 list-decimal list-inside space-y-0.5">
+   347→                            <li>
+   348→                              In Supabase Dashboard → <span className="font-medium">SQL Editor → New Query</span>
+   349→                            </li>
+   350→                            <li>
+   351→                              Click <span className="font-medium text-amber-700">“Copy SQL to Clipboard”</span> below, paste into SQL Editor, click <span className="font-medium">Run</span>
+   352→                            </li>
+   353→                            <li>
+   354→                              Double-click <code className="font-mono text-[10px] bg-gray-100 px-1 rounded">start.bat</code> in the project root folder
+   355→                            </li>
+   356→                            <li>
+   357→                              Wait ~10s, then click <span className="font-medium text-emerald-700">“Refresh Status”</span> below
+   358→                            </li>
+   359→                          </ol>
+   360→                        </div>
+   361→                      </div>
+   362→
+   363→                      {/* Copy SQL button — always available when offline */}
+   364→                      <Button
+   365→                        onClick={handleCopySqlToClipboard}
+   366→                        disabled={copyingSql}
+   367→                        variant="outline"
+   368→                        className="w-full border-amber-300 text-amber-700 hover:bg-amber-50 text-xs h-8"
+   369→                        size="sm"
+   370→                      >
+   371→                        {copyingSql ? (
+   372→                          <>
+   373→                            <div className="w-3 h-3 border-2 border-amber-600 border-t-transparent rounded-full animate-spin mr-1" />
+   374→                            Copying...
+   375→                          </>
+   376→                        ) : (
+   377→                          <>
+   378→                            <Copy className="w-3 h-3 mr-1" />
+   379→                            Copy SQL to Clipboard (for Step 3)
+   380→                          </>
+   381→                        )}
+   382→                      </Button>
+   383→                    </div>
+   384→                  </div>
+   385→                )}
+   386→
+   387→                {/* Refresh + external link */}
+   388→                <div className="flex items-center justify-between pt-2 border-t border-gray-100 gap-2 flex-wrap">
+   389→                  <a
+   390→                    href="https://supabase.com/dashboard"
+   391→                    target="_blank"
+   392→                    rel="noopener noreferrer"
+   393→                    className="text-[11px] text-gray-500 hover:text-gray-700 flex items-center gap-1 underline-offset-2 hover:underline"
+   394→                  >
+   395→                    <ExternalLink className="w-3 h-3" />
+   396→                    Open Supabase Dashboard
+   397→                  </a>
+   398→                  <Button
+   399→                    onClick={() => fetchSupabaseStatus()}
+   400→                    disabled={supabaseStatusLoading}
+   401→                    variant="ghost"
+   402→                    size="sm"
+   403→                    className="text-[11px] text-gray-600 hover:text-gray-900 h-7"
+   404→                  >
+   405→                    {supabaseStatusLoading ? (
+   406→                      <>
+   407→                        <div className="w-3 h-3 border-2 border-gray-400 border-t-transparent rounded-full animate-spin mr-1" />
+   408→                        Refreshing...
+   409→                      </>
+   410→                    ) : (
+   411→                      <>
+   412→                        <RefreshCw className="w-3 h-3 mr-1" />
+   413→                        Refresh Status
+   414→                      </>
+   415→                    )}
+   416→                  </Button>
+   417→                </div>
+   418→              </CardContent>
+   419→            </CollapsibleContent>
+   420→          </Card>
+   421→        </Collapsible>
+   422→
+   423→        {/* ---- Top Stats Bar ---- */}
+   424→        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3">
+   425→          <StatCard label="Total Spins" value={totalSpins} icon={Activity} color="text-emerald-600" />
+   426→          <StatCard
+   427→            label="Win Rate"
+   428→            value={`${winRatePercent}%`}
+   429→            icon={Target}
+   430→            color={parseFloat(winRatePercent) >= 66.6 ? 'text-emerald-600' : parseFloat(winRatePercent) >= 50 ? 'text-amber-600' : 'text-rose-600'}
+   431→          />
+   432→          <StatCard
+   433→            label="AI Score"
+   434→            value={aiScore > 0 ? `+${aiScore}` : `${aiScore}`}
+   435→            icon={Brain}
+   436→            color={aiScore > 0 ? 'text-emerald-600' : aiScore < 0 ? 'text-rose-600' : 'text-gray-500'}
+   437→          />
+   438→          <StatCard label="Best Streak" value={bestStreak} icon={Flame} color="text-amber-600" />
+   439→        </div>
+   440→
+   441→        {/* Cross-Session Memory Indicator + Auto-Train Status */}
+   442→        {(historicalSpinsLoaded > 0 || autoTrainStatus) && (
+   443→          <motion.div
+   444→            initial={{ opacity: 0, y: -10 }}
+   445→            animate={{ opacity: 1, y: 0 }}
+   446→            className="flex flex-wrap items-center gap-2 px-3 py-2 rounded-lg bg-teal-50 border border-teal-200"
+   447→          >
+   448→            <Database className="w-4 h-4 text-teal-600 shrink-0" />
+   449→            {historicalSpinsLoaded > 0 && (
+   450→              <span className="text-xs text-teal-700 font-medium">
+   451→                Cross-Session: {historicalSpinsLoaded} spins loaded
+   452→              </span>
+   453→            )}
+   454→            {autoTrainStatus && (
+   455→              <>
+   456→                <span className="text-xs text-teal-600 mx-1">|</span>
+   457→                <span className="text-xs text-teal-700 font-medium">
+   458→                  Auto-Train: {autoTrainStatus.patternMemorySaved ? '✅ Saved' : '⏳ Pending'}
+   459→                </span>
+   460→                {autoTrainStatus.consecutiveMisses > 0 && (
+   461→                  <Badge className={`text-[10px] ${autoTrainStatus.recoveryMode ? 'bg-red-100 text-red-700 border border-red-300' : 'bg-amber-100 text-amber-700 border border-amber-300'}`}>
+   462→                    {autoTrainStatus.recoveryMode ? `🔴 Recovery (${autoTrainStatus.consecutiveMisses} misses)` : `⚠️ ${autoTrainStatus.consecutiveMisses} misses`}
+   463→                  </Badge>
+   464→                )}
+   465→                {dbHealth && (
+   466→                  <Badge className={`text-[10px] ${dbHealth.status === 'healthy' ? 'bg-green-100 text-green-700 border border-green-300' : 'bg-red-100 text-red-700 border border-red-300'}`}>
+   467→                    💾 DB: {dbHealth.totalSpinsInDB} spins
+   468→                  </Badge>
+   469→                )}
+   470→              </>
+   471→            )}
+   472→          </motion.div>
+   473→        )}
+   474→
+   475→        {/* ===== AI FEATURES STATUS DASHBOARD ===== */}
+   476→        <Card className="border-2 border-emerald-200 shadow-md bg-gradient-to-r from-emerald-50/50 to-amber-50/50">
+   477→          <CardHeader className="pb-2 pt-4 px-4">
+   478→            <CardTitle className="text-sm flex items-center gap-2">
+   479→              <Sparkles className="w-4 h-4 text-emerald-600" />
+   480→              AI Features — সক্রিয় আছে কিনা চেক করুন
+   481→              <Badge className="text-[10px] bg-emerald-100 text-emerald-700 border border-emerald-300 ml-auto">
+   482→                {totalSpins > 0 ? '7/7 Active' : 'Waiting for spins'}
+   483→              </Badge>
+   484→            </CardTitle>
+   485→            <CardDescription className="text-xs">প্রতিটা ফিচার রিয়েল-টাইমে ট্র্যাক হয়</CardDescription>
+   486→          </CardHeader>
+   487→          <CardContent className="px-4 pb-4">
+   488→            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+   489→              {[
+   490→                {
+   491→                  name: 'Auto Training',
+   492→                  bn: 'প্রতিটা স্পিন যোগ হলে স্বয়ংক্রিয়ভাবে ট্রেইন হয়',
+   493→                  icon: Zap,
+   494→                  active: totalSpins > 0,
+   495→                  detail: `${featureTracking.autoTrainCount} স্পিনে ট্রেইন হয়েছে`,
+   496→                  color: 'emerald',
+   497→                  saved: '✅ DB-তে সেভ',
+   498→                },
+   499→                {
+   500→                  name: 'Adaptive Learning',
+   501→                  bn: '২২ AI + AdaptiveLearner প্রতি স্পিন থেকে শেখে, miss এ penalty বাড়ে',
+   502→                  icon: Brain,
+   503→                  active: totalSpins > 0,
+   504→                  detail: `${featureTracking.learningCount} স্পিন থেকে শিখেছে`,
+   505→                  color: 'amber',
+   506→                  saved: '✅ প্রগ্রেসিভ penalty',
+   507→                },
+   508→                {
+   509→                  name: 'Miss Learning',
+   510→                  bn: 'ভুল প্রেডিকশন হলে কোন প্যাটার্নে ভুল হলো সেটা মনে রাখে',
+   511→                  icon: AlertCircle,
+   512→                  active: featureTracking.missLearningCount > 0 || totalSpins > 0,
+   513→                  detail: featureTracking.missLearningCount > 0 ? `${featureTracking.missLearningCount}টি মিস থেকে শিখেছে` : 'ডাটা জমা হচ্ছে...',
+   514→                  color: 'rose',
+   515→                  saved: '✅ DB-তে সেভ',
+   516→                },
+   517→                {
+   518→                  name: 'Miss Avoid + Prevention',
+   519→                  bn: 'একই সিচুয়েশনে ভুল প্যাটার্ন এড়িয়ে চলে + prevention rule স্কোরিং',
+   520→                  icon: ShieldCheck,
+   521→                  active: (learningInsights?.preventionRules.length ?? 0) > 0 || totalSpins > 3,
+   522→                  detail: `${featureTracking.missAvoidCount}টি prevention rule সক্রিয়`,
+   523→                  color: 'orange',
+   524→                  saved: '✅ স্কোরিংয়ে কাজ করে',
+   525→                },
+   526→                {
+   527→                  name: 'Confidence Calibration',
+   528→                  bn: 'যেসব AI বেশি miss করে তাদের confidence কমায়, miss streak এ cap',
+   529→                  icon: Gauge,
+   530→                  active: totalSpins >= 5,
+   531→                  detail: featureTracking.confidenceCalibrations > 0 ? `${featureTracking.confidenceCalibrations} বার ক্যালিব্রেশন` : '5+ স্পিন লাগবে',
+   532→                  color: 'purple',
+   533→                  saved: '✅ 3+ miss → cap 0.5',
+   534→                },
+   535→                {
+   536→                  name: 'Decay Memory',
+   537→                  bn: 'পুরনো miss গুলোর প্রভাব ধীরে ধীরে কমে, useless patterns মুছে ফেলে',
+   538→                  icon: Timer,
+   539→                  active: totalSpins > 0,
+   540→                  detail: `Half-life: ~35 স্পিন (0.98×)`,
+   541→                  color: 'teal',
+   542→                  saved: '✅ প্রতি 10 স্পিনে',
+   543→                },
+   544→                {
+   545→                  name: 'Exploration (ε-greedy)',
+   546→                  bn: 'কখনো ভিন্ন প্রেডিকশন ট্রাই করে — miss বেশি হলে explore বাড়ে',
+   547→                  icon: Activity,
+   548→                  active: totalSpins >= 3,
+   549→                  detail: `ε = adaptive (2%-15%)`,
+   550→                  color: 'red',
+   551→                  saved: '✅ স্বয়ংক্রিয়',
+   552→                },
+   553→              ].map((feature, idx) => {
+   554→                const Icon = feature.icon;
+   555→                const colorMap: Record<string, { bg: string; text: string; border: string; icon: string }> = {
+   556→                  emerald: { bg: 'bg-emerald-50', text: 'text-emerald-700', border: 'border-emerald-200', icon: 'text-emerald-500' },
+   557→                  amber: { bg: 'bg-amber-50', text: 'text-amber-700', border: 'border-amber-200', icon: 'text-amber-500' },
+   558→                  rose: { bg: 'bg-rose-50', text: 'text-rose-700', border: 'border-rose-200', icon: 'text-rose-500' },
+   559→                  orange: { bg: 'bg-orange-50', text: 'text-orange-700', border: 'border-orange-200', icon: 'text-orange-500' },
+   560→                  purple: { bg: 'bg-purple-50', text: 'text-purple-700', border: 'border-purple-200', icon: 'text-purple-500' },
+   561→                  teal: { bg: 'bg-teal-50', text: 'text-teal-700', border: 'border-teal-200', icon: 'text-teal-500' },
+   562→                  red: { bg: 'bg-red-50', text: 'text-red-700', border: 'border-red-200', icon: 'text-red-500' },
+   563→                };
+   564→                const c = colorMap[feature.color] || colorMap.emerald;
+   565→                return (
+   566→                  <motion.div
+   567→                    key={idx}
+   568→                    initial={{ opacity: 0, x: -10 }}
+   569→                    animate={{ opacity: 1, x: 0 }}
+   570→                    transition={{ delay: idx * 0.05 }}
+   571→                    className={`flex items-start gap-2.5 p-2.5 rounded-lg border ${c.bg} ${c.border}`}
+   572→                  >
+   573→                    <Icon className={`w-4 h-4 mt-0.5 shrink-0 ${feature.active ? c.icon : 'text-gray-300'}`} />
+   574→                    <div className="flex-1 min-w-0">
+   575→                      <div className="flex items-center gap-1.5">
+   576→                        <span className={`text-xs font-bold ${feature.active ? c.text : 'text-gray-400'}`}>{feature.name}</span>
+   577→                        {feature.active ? (
+   578→                          <CheckCircle2 className="w-3 h-3 text-emerald-500 shrink-0" />
+   579→                        ) : (
+   580→                          <Minus className="w-3 h-3 text-gray-300 shrink-0" />
+   581→                        )}
+   582→                      </div>
+   583→                      <p className="text-[10px] text-gray-600 mt-0.5">{feature.bn}</p>
+   584→                      <div className="flex items-center gap-2 mt-1">
+   585→                        <span className="text-[9px] text-gray-500">{feature.detail}</span>
+   586→                        <span className="text-[9px] text-emerald-600 font-medium">{feature.saved}</span>
+   587→                      </div>
+   588→                    </div>
+   589→                  </motion.div>
+   590→                );
+   591→              })}
+   592→            </div>
+   593→
+   594→            {/* Feature Summary Table */}
+   595→            <div className="mt-3 overflow-x-auto">
+   596→              <table className="w-full text-[10px] border border-gray-200 rounded-lg overflow-hidden">
+   597→                <thead>
+   598→                  <tr className="bg-gray-100">
+   599→                    <th className="py-1.5 px-2 text-left font-bold text-gray-600">ফিচার</th>
+   600→                    <th className="py-1.5 px-2 text-left font-bold text-gray-600">কি হচ্ছে</th>
+   601→                    <th className="py-1.5 px-2 text-center font-bold text-gray-600">মনে রাখে?</th>
+   602→

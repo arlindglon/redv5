@@ -1,0 +1,700 @@
+     1→// =============================================================================
+     2→// Roulette AI Prediction Engine — RED / BLACK Edition
+     3→// =============================================================================
+     4→// Predicts the COLOR (red / black) of the next spin.
+     5→//
+     6→// Systems (all color-based):
+     7→//   1.  Color Pattern (3-color sequence lookup)
+     8→//   2.  2-Color Pattern (last-2-color sequence)
+     9→//   3.  Same-Color Streak (follow / break)
+    10→//   4.  Markov-1 (1st-order color transitions)
+    11→//   5.  Markov-2 (2nd-order color transitions)
+    12→//   6.  Bayesian Inference (color posterior)
+    13→//   7.  Gap / Due (which color is overdue)
+    14→//   8.  Chi-Square (color distribution deviation)
+    15→//   9.  Oscillation (R-B-R-B alternating)
+    16→//  10.  Hot Color (force recent dominant color)
+    17→//  11.  Recovery Mode (after miss streak)
+    18→//  12.  Frequency (recent color frequency)
+    19→//  13.  Meta-Learner (picks best-performing system per context)
+    20→//  14.  AdaptiveLearner (epsilon-greedy self-learning)
+    21→//  15.  Survivor X feedback (63-model ensemble signal, NEW)
+    22→//
+    23→// NEW features:
+    24→//   • Confidence Gate → BET / WAIT / SKIP (weak spins don't bet)
+    25→//   • Survivor X hook → external ensemble steers the combined pick
+    26→//   • NO excludeNumbers — removed entirely (red/black bets cover 18 numbers)
+    27→// =============================================================================
+    28→
+    29→import {
+    30→  Color, SpinColor, Prediction, SystemPrediction, PatternType,
+    31→  SpinRecord, MetaPredictionInfo, EntropyState, WindowedPerformance,
+    32→  getColor, getBettableColor, opposite, RED_NUMBERS,
+    33→} from './types';
+    34→
+    35→// =============================================================================
+    36→// CONSTANTS
+    37→// =============================================================================
+    38→
+    39→const HIT_BOOST = 1.10;
+    40→const MISS_PENALTY = 0.86;
+    41→const DECAY_FACTOR = 0.97;
+    42→const RECOVERY_MISS_THRESHOLD = 2;     // was 1 → now 2 (less panic)
+    43→const STRONG_RECOVERY_THRESHOLD = 3;
+    44→const HOT_COLOR_WINDOW = 10;
+    45→const STREAK_THRESHOLD = 3;
+    46→const EMA_ALPHA = 0.15;
+    47→const ANOMALY_STD_THRESHOLD = 2;
+    48→const NOISE_FILTER_MIN_ACCURACY = 0.45;  // binary → baseline 48.6%, so 45% floor
+    49→
+    50→// Confidence-gate thresholds
+    51→const BET_THRESHOLD = 0.56;     // ≥56% → BET
+    52→const WAIT_THRESHOLD = 0.50;    // 50-56% → WAIT
+    53→// < 50% → SKIP
+    54→
+    55→export type BetAction = 'BET' | 'WAIT' | 'SKIP';
+    56→
+    57→export function getBetAction(confidence: number): BetAction {
+    58→  if (confidence >= BET_THRESHOLD) return 'BET';
+    59→  if (confidence >= WAIT_THRESHOLD) return 'WAIT';
+    60→  return 'SKIP';
+    61→}
+    62→
+    63→// =============================================================================
+    64→// HistoryEntry — exported for API + frontend
+    65→// =============================================================================
+    66→
+    67→export interface HistoryEntry {
+    68→  uniqueId: number;
+    69→  result: string;             // "WIN" | "MISS"
+    70→  triggerNumber: number;
+    71→  totalNumber: number;
+    72→  isWin: boolean;
+    73→  explanation: string;
+    74→  system1Result: string;      // label
+    75→  system2Result: string;
+    76→  system3Result: string;
+    77→  combinedResult: string;
+    78→  patternType: PatternType;
+    79→  system1Win: boolean;
+    80→  system2Win: boolean;
+    81→  system3Win: boolean;
+    82→  combinedWin: boolean;
+    83→  combinedSource: string;
+    84→  predictedColor: Color;      // the color P1 predicted
+    85→  actualColor: SpinColor;     // the color that actually came
+    86→  score: number;
+    87→  scoreDelta: number;
+    88→  betAction: BetAction;       // BET/WAIT/SKIP for P1
+    89→}
+    90→
+    91→// =============================================================================
+    92→// Subsystem: Color Pattern Tables (learned dynamically, seeded with heuristics)
+    93→// =============================================================================
+    94→
+    95→class ColorPatternTable {
+    96→  /** key = "R-R-B" → { R: hits, B: hits } */
+    97→  private table: Map<string, { R: number; B: number }> = new Map();
+    98→  private totalObs = 0;
+    99→
+   100→  record(seq: Color[], next: Color): void {
+   101→    const key = seq.join('-');
+   102→    let entry = this.table.get(key);
+   103→    if (!entry) { entry = { R: 0, B: 0 }; this.table.set(key, entry); }
+   104→    if (next === 'red') entry.R++; else entry.B++;
+   105→    this.totalObs++;
+   106→  }
+   107→
+   108→  predict(seq: Color[]): { color: Color; confidence: number } | null {
+   109→    const key = seq.join('-');
+   110→    const entry = this.table.get(key);
+   111→    if (!entry || (entry.R + entry.B) < 2) return null;
+   112→    const total = entry.R + entry.B;
+   113→    const redProb = entry.R / total;
+   114→    const color: Color = redProb >= 0.5 ? 'red' : 'black';
+   115→    const confidence = 0.5 + Math.abs(redProb - 0.5) * 0.8; // 0.5 → 0.9
+   116→    // decay with age
+   117→    const ageFactor = Math.min(1, total / 8);
+   118→    return { color, confidence: confidence * ageFactor };
+   119→  }
+   120→
+   121→  serialize(): Record<string, { R: number; B: number }> {
+   122→    return Object.fromEntries(this.table);
+   123→  }
+   124→  deserialize(data: Record<string, { R: number; B: number }>): void {
+   125→    this.table.clear();
+   126→    for (const [k, v] of Object.entries(data || {})) this.table.set(k, { R: v.R, B: v.B });
+   127→  }
+   128→}
+   129→
+   130→// =============================================================================
+   131→// Subsystem: Markov Chains (color)
+   132→// =============================================================================
+   133→
+   134→class ColorMarkov {
+   135→  /** order-1: lastColor → { R, B } */
+   136→  private m1: Map<string, { R: number; B: number }> = new Map();
+   137→  /** order-2: "R-B" → { R, B } */
+   138→  private m2: Map<string, { R: number; B: number }> = new Map();
+   139→  private prev1: Color | null = null;
+   140→  private prev2: Color | null = null;
+   141→
+   142→  record(c: Color): void {
+   143→    if (this.prev1) {
+   144→      const key = this.prev1;
+   145→      let e = this.m1.get(key); if (!e) { e = { R: 0, B: 0 }; this.m1.set(key, e); }
+   146→      if (c === 'red') e.R++; else e.B++;
+   147→    }
+   148→    if (this.prev1 && this.prev2) {
+   149→      const key = `${this.prev2}-${this.prev1}`;
+   150→      let e = this.m2.get(key); if (!e) { e = { R: 0, B: 0 }; this.m2.set(key, e); }
+   151→      if (c === 'red') e.R++; else e.B++;
+   152→    }
+   153→    this.prev2 = this.prev1;
+   154→    this.prev1 = c;
+   155→  }
+   156→
+   157→  predictOrder1(): { color: Color; confidence: number } | null {
+   158→    if (!this.prev1) return null;
+   159→    const e = this.m1.get(this.prev1);
+   160→    if (!e || (e.R + e.B) < 3) return null;
+   161→    const total = e.R + e.B;
+   162→    const redProb = e.R / total;
+   163→    return { color: redProb >= 0.5 ? 'red' : 'black', confidence: 0.5 + Math.abs(redProb - 0.5) };
+   164→  }
+   165→
+   166→  predictOrder2(): { color: Color; confidence: number } | null {
+   167→    if (!this.prev1 || !this.prev2) return null;
+   168→    const e = this.m2.get(`${this.prev2}-${this.prev1}`);
+   169→    if (!e || (e.R + e.B) < 3) return null;
+   170→    const total = e.R + e.B;
+   171→    const redProb = e.R / total;
+   172→    return { color: redProb >= 0.5 ? 'red' : 'black', confidence: 0.5 + Math.abs(redProb - 0.5) * 1.1 };
+   173→  }
+   174→
+   175→  reset(): void { this.m1.clear(); this.m2.clear(); this.prev1 = null; this.prev2 = null; }
+   176→
+   177→  serialize() {
+   178→    return { m1: Object.fromEntries(this.m1), m2: Object.fromEntries(this.m2) };
+   179→  }
+   180→  deserialize(data: any): void {
+   181→    this.m1.clear(); this.m2.clear();
+   182→    if (data?.m1) for (const [k, v] of Object.entries(data.m1)) this.m1.set(k, v as any);
+   183→    if (data?.m2) for (const [k, v] of Object.entries(data.m2)) this.m2.set(k, v as any);
+   184→  }
+   185→}
+   186→
+   187→// =============================================================================
+   188→// Subsystem: Bayesian Inference (color)
+   189→// =============================================================================
+   190→
+   191→class ColorBayesian {
+   192→  private redCount = 0;
+   193→  private blackCount = 0;
+   194→  /** patternKey → { R, B } likelihood */
+   195→  private likelihood: Map<string, { R: number; B: number }> = new Map();
+   196→
+   197→  record(c: Color, patternKey: string): void {
+   198→    if (c === 'red') this.redCount++; else this.blackCount++;
+   199→    let e = this.likelihood.get(patternKey);
+   200→    if (!e) { e = { R: 0, B: 0 }; this.likelihood.set(patternKey, e); }
+   201→    if (c === 'red') e.R++; else e.B++;
+   202→  }
+   203→
+   204→  predict(patternKey: string): { color: Color; confidence: number } | null {
+   205→    const e = this.likelihood.get(patternKey);
+   206→    if (!e || (e.R + e.B) < 3) return null;
+   207→    const total = e.R + e.B;
+   208→    const priorRed = (this.redCount + 1) / (this.redCount + this.blackCount + 2); // Laplace
+   209→    const likRed = (e.R + 1) / (total + 2);
+   210→    const likBlack = (e.B + 1) / (total + 2);
+   211→    const postRed = priorRed * likRed;
+   212→    const postBlack = (1 - priorRed) * likBlack;
+   213→    const norm = postRed + postBlack || 1;
+   214→    const redProb = postRed / norm;
+   215→    return { color: redProb >= 0.5 ? 'red' : 'black', confidence: 0.5 + Math.abs(redProb - 0.5) * 1.2 };
+   216→  }
+   217→
+   218→  reset(): void { this.redCount = 0; this.blackCount = 0; this.likelihood.clear(); }
+   219→  serialize() { return { red: this.redCount, black: this.blackCount, lik: Object.fromEntries(this.likelihood) }; }
+   220→  deserialize(d: any) {
+   221→    this.redCount = d?.red ?? 0; this.blackCount = d?.black ?? 0;
+   222→    this.likelihood.clear();
+   223→    if (d?.lik) for (const [k, v] of Object.entries(d.lik)) this.likelihood.set(k, v as any);
+   224→  }
+   225→}
+   226→
+   227→// =============================================================================
+   228→// Subsystem: Gap / Due analyzer (color)
+   229→// =============================================================================
+   230→
+   231→class ColorGapAnalyzer {
+   232→  private lastSeenRed = 0;
+   233→  private lastSeenBlack = 0;
+   234→  private spin = 0;
+   235→
+   236→  record(c: Color): void {
+   237→    this.spin++;
+   238→    if (c === 'red') this.lastSeenRed = this.spin;
+   239→    else this.lastSeenBlack = this.spin;
+   240→  }
+   241→
+   242→  gap(c: Color): number {
+   243→    return this.spin - (c === 'red' ? this.lastSeenRed : this.lastSeenBlack);
+   244→  }
+   245→
+   246→  predict(): { color: Color; confidence: number } | null {
+   247→    const gapR = this.gap('red');
+   248→    const gapB = this.gap('black');
+   249→    if (gapR < 2 && gapB < 2) return null;
+   250→    // Due = the color with the bigger gap (capped — avoid gambler's fallacy extremes)
+   251→    const due: Color = gapR > gapB ? 'red' : 'black';
+   252→    const bigGap = Math.max(gapR, gapB);
+   253→    if (bigGap < 3) return null;
+   254→    const confidence = Math.min(0.72, 0.5 + Math.min(bigGap, 8) * 0.025);
+   255→    return { color: due, confidence };
+   256→  }
+   257→
+   258→  reset(): void { this.lastSeenRed = 0; this.lastSeenBlack = 0; this.spin = 0; }
+   259→  serialize() { return { lr: this.lastSeenRed, lb: this.lastSeenBlack, s: this.spin }; }
+   260→  deserialize(d: any) { this.lastSeenRed = d?.lr ?? 0; this.lastSeenBlack = d?.lb ?? 0; this.spin = d?.s ?? 0; }
+   261→}
+   262→
+   263→// =============================================================================
+   264→// Subsystem: Entropy (signal quality)
+   265→// =============================================================================
+   266→
+   267→class EntropyAnalyzer {
+   268→  private recent: Color[] = [];
+   269→  record(c: Color): void {
+   270→    this.recent.push(c);
+   271→    if (this.recent.length > 30) this.recent.shift();
+   272→  }
+   273→  entropy(): number {
+   274→    if (this.recent.length < 4) return 1.0; // max entropy (1 bit) for binary
+   275→    const r = this.recent.filter(x => x === 'red').length;
+   276→    const p = r / this.recent.length;
+   277→    if (p === 0 || p === 1) return 0;
+   278→    return -(p * Math.log2(p) + (1 - p) * Math.log2(1 - p));
+   279→  }
+   280→  noiseLevel(): 'low' | 'medium' | 'high' {
+   281→    const e = this.entropy();
+   282→    if (e > 0.95) return 'high';
+   283→    if (e > 0.8) return 'medium';
+   284→    return 'low';
+   285→  }
+   286→  /** Modulate confidence — high entropy (random) → reduce confidence. */
+   287→  modulate(conf: number): number {
+   288→    const e = this.entropy();
+   289→    return conf * (0.6 + 0.4 * (1 - e)); // entropy 1.0 → ×0.6, entropy 0 → ×1.0
+   290→  }
+   291→  getState(): EntropyState {
+   292→    return {
+   293→      recentEntropy: this.entropy(),
+   294→      averageEntropy: this.entropy(),
+   295→      entropyTrend: 'stable',
+   296→      noiseLevel: this.noiseLevel(),
+   297→    };
+   298→  }
+   299→  reset(): void { this.recent = []; }
+   300→  serialize() { return { r: this.recent }; }
+   301→  deserialize(d: any) { this.recent = d?.r ?? []; }
+   302→}
+   303→
+   304→// =============================================================================
+   305→// Subsystem: Windowed Performance
+   306→// =============================================================================
+   307→
+   308→class WindowedPerf {
+   309→  private results: boolean[] = [];
+   310→  record(win: boolean): void { this.results.push(win); if (this.results.length > 30) this.results.shift(); }
+   311→  compute(): WindowedPerformance {
+   312→    const w = (n: number) => {
+   313→      const slice = this.results.slice(-n);
+   314→      return slice.length ? slice.filter(Boolean).length / slice.length : 0;
+   315→    };
+   316→    const w5 = w(5), w10 = w(10), w20 = w(20);
+   317→    const trend: WindowedPerformance['trend'] = w5 > w10 + 0.05 ? 'improving' : w5 < w10 - 0.05 ? 'declining' : 'stable';
+   318→    return { window5: w5, window10: w10, window20: w20, trend };
+   319→  }
+   320→  mean(): number {
+   321→    return this.results.length ? this.results.filter(Boolean).length / this.results.length : 0.5;
+   322→  }
+   323→  std(): number {
+   324→    if (this.results.length < 3) return 0.2;
+   325→    const m = this.mean();
+   326→    const v = this.results.reduce((s, x) => s + (x ? 1 - m : 0 - m) ** 2, 0) / this.results.length;
+   327→    return Math.sqrt(v);
+   328→  }
+   329→  reset(): void { this.results = []; }
+   330→  serialize() { return { r: this.recent }; }
+   331→  deserialize(d: any) { this.recent = d?.r ?? []; }
+   332→}
+   333→
+   334→// =============================================================================
+   335→// Subsystem: Meta-Learner (tracks per-system accuracy per context)
+   336→// =============================================================================
+   337→
+   338→class MetaLearner {
+   339→  /** systemName → { wins, total, ema } */
+   340→  private perf: Map<string, { wins: number; total: number; ema: number }> = new Map();
+   341→  private bestSystem = 'ensemble-fusion';
+   342→  private adaptCount = 0;
+   343→
+   344→  record(system: string, win: boolean): void {
+   345→    let e = this.perf.get(system);
+   346→    if (!e) { e = { wins: 0, total: 0, ema: 0.5 }; this.perf.set(system, e); }
+   347→    e.total++;
+   348→    if (win) e.wins++;
+   349→    const rate = win ? 1 : 0;
+   350→    e.ema = e.ema * (1 - EMA_ALPHA) + rate * EMA_ALPHA;
+   351→    this.adaptCount++;
+   352→    // recompute best
+   353→    let best = 'ensemble-fusion', bestRate = 0;
+   354→    for (const [k, v] of this.perf) {
+   355→      if (v.total >= 5 && v.ema > bestRate) { bestRate = v.ema; best = k; }
+   356→    }
+   357→    this.bestSystem = best;
+   358→  }
+   359→
+   360→  weight(system: string): number {
+   361→    const e = this.perf.get(system);
+   362→    if (!e || e.total < 3) return 1.0;
+   363→    return Math.max(0.3, Math.min(2.0, e.ema * 2));
+   364→  }
+   365→
+   366→  best(): string { return this.bestSystem; }
+   367→  count(): number { return this.adaptCount; }
+   368→  all(): Record<string, { wins: number; total: number; ema: number }> {
+   369→    return Object.fromEntries(this.perf);
+   370→  }
+   371→  reset(): void { this.perf.clear(); this.bestSystem = 'ensemble-fusion'; this.adaptCount = 0; }
+   372→  serialize() { return { p: Object.fromEntries(this.perf), b: this.bestSystem, c: this.adaptCount }; }
+   373→  deserialize(d: any) {
+   374→    this.perf.clear();
+   375→    if (d?.p) for (const [k, v] of Object.entries(d.p)) this.perf.set(k, v as any);
+   376→    this.bestSystem = d?.b ?? 'ensemble-fusion'; this.adaptCount = d?.c ?? 0;
+   377→  }
+   378→}
+   379→
+   380→// =============================================================================
+   381→// Subsystem: AdaptiveLearner (epsilon-greedy, color context)
+   382→// =============================================================================
+   383→
+   384→class AdaptiveLearner {
+   385→  /** contextKey → { red: score, black: score, total } */
+   386→  private memory: Map<string, { red: number; black: number; total: number }> = new Map();
+   387→  private lastContext = '';
+   388→  private lastPick: Color | null = null;
+   389→  private epsilon = 0.05;
+   390→
+   391→  private buildContext(recent: Color[], gapR: number, gapB: number, misses: number): string {
+   392→    const last3 = recent.slice(-3).join('-');
+   393→    const dom = recent.slice(-10).filter(c => c === 'red').length >= 5 ? 'R' : 'B';
+   394→    return `${last3}|${dom}|g${Math.floor(gapR / 2)}|m${misses}`;
+   395→  }
+   396→
+   397→  score(context: string): Color | null {
+   398→    const e = this.memory.get(context);
+   399→    if (!e || e.total < 3) return null;
+   400→    this.lastContext = context;
+   401→    // epsilon-greedy
+   402→    if (Math.random() < this.epsilon) {
+   403→      this.lastPick = Math.random() < 0.5 ? 'red' : 'black';
+   404→      return this.lastPick;
+   405→    }
+   406→    this.lastPick = e.red >= e.black ? 'red' : 'black';
+   407→    return this.lastPick;
+   408→  }
+   409→
+   410→  learn(context: string, pick: Color, actual: Color): void {
+   411→    let e = this.memory.get(context);
+   412→    if (!e) { e = { red: 0, black: 0, total: 0 }; this.memory.set(context, e); }
+   413→    e.total++;
+   414→    if (pick === actual) {
+   415→      if (pick === 'red') e.red += 1.1; else e.black += 1.1;
+   416→    } else {
+   417→      if (pick === 'red') e.red -= 0.9; else e.black -= 0.9;
+   418→    }
+   419→    // adaptive epsilon: more misses → more exploration (cap 15%)
+   420→    this.epsilon = Math.min(0.15, 0.05 + (pick !== actual ? 0.02 : 0));
+   421→  }
+   422→
+   423→  getContext(recent: Color[], gapR: number, gapB: number, misses: number): string {
+   424→    return this.buildContext(recent, gapR, gapB, misses);
+   425→  }
+   426→  getLastPick(): Color | null { return this.lastPick; }
+   427→
+   428→  reset(): void { this.memory.clear(); this.lastContext = ''; this.lastPick = null; this.epsilon = 0.05; }
+   429→  serialize() { return { m: Object.fromEntries(this.memory), e: this.epsilon }; }
+   430→  deserialize(d: any) {
+   431→    this.memory.clear();
+   432→    if (d?.m) for (const [k, v] of Object.entries(d.m)) this.memory.set(k, v as any);
+   433→    this.epsilon = d?.e ?? 0.05;
+   434→  }
+   435→}
+   436→
+   437→// =============================================================================
+   438→// MAIN ENGINE
+   439→// =============================================================================
+   440→
+   441→export class RouletteEngine {
+   442→  private spins: SpinRecord[] = [];
+   443→  private predictionHistory: HistoryEntry[] = [];
+   444→  private uniqueIdCounter = 0;
+   445→
+   446→  // subsystems
+   447→  private pattern3 = new ColorPatternTable();   // 3-color sequence
+   448→  private pattern2 = new ColorPatternTable();   // 2-color sequence (reuse class with 2-length seq)
+   449→  private markov = new ColorMarkov();
+   450→  private bayesian = new ColorBayesian();
+   451→  private gap = new ColorGapAnalyzer();
+   452→  private entropy = new EntropyAnalyzer();
+   453→  private windowed = new WindowedPerf();
+   454→  private meta = new MetaLearner();
+   455→  private adaptive = new AdaptiveLearner();
+   456→
+   457→  // state
+   458→  private recentColors: Color[] = [];
+   459→  private consecutiveMisses = 0;
+   460→  private isRecoveryMode = false;
+   461→  private totalWins = 0;
+   462→  private totalLosses = 0;
+   463→  private totalScore = 0;
+   464→
+   465→  // last prediction (P1) tracking
+   466→  private lastPrediction: SystemPrediction | null = null;
+   467→  private lastPredictedColor: Color | null = null;
+   468→  private prevSystem1Color: Color | null = null;
+   469→  private prevSystem2Color: Color | null = null;
+   470→  private prevSystem3Color: Color | null = null;
+   471→  private prevCombinedColor: Color | null = null;
+   472→  private prevSystem1Label = 'N/A';
+   473→  private prevSystem2Label = 'N/A';
+   474→  private prevSystem3Label = 'N/A';
+   475→  private prevCombinedLabel = 'wait';
+   476→  private prevCombinedSource = '';
+   477→  private prevBetAction: BetAction = 'WAIT';
+   478→
+   479→  // per-system weight tracking
+   480→  private systemWeights: Record<string, { wins: number; total: number; ema: number }> = {};
+   481→  // noise filter: per-system recent accuracy
+   482→  private noiseFilter: Record<string, boolean[]> = {};
+   483→
+   484→  // external Survivor X signal
+   485→  private survivorXSignal: { color: Color; confidence: number } | null = null;
+   486→
+   487→  // ===========================================================================
+   488→  // PUBLIC API
+   489→  // ===========================================================================
+   490→
+   491→  addSpin(number: number): {
+   492→    prediction: SystemPrediction | null;
+   493→    previousResult: { isWin: boolean; explanation: string } | null;
+   494→    stats: { totalSpins: number; wins: number; losses: number; score: number; winRate: number };
+   495→    prevPredictionColors: { system1: Color | null; system2: Color | null; system3: Color | null; combined: Color | null };
+   496→    lastHistoryEntryId: number | null;
+   497→  } {
+   498→    const actualColor = getColor(number);
+   499→    const bettable = getBettableColor(number);
+   500→
+   501→    // ---- Evaluate previous prediction (P1) ----
+   502→    let previousResult: { isWin: boolean; explanation: string } | null = null;
+   503→
+   504→    if (this.lastPrediction && this.lastPredictedColor) {
+   505→      // WIN = predicted color matches actual AND not green (0 is always a loss)
+   506→      const isWin = bettable !== null && this.lastPredictedColor === bettable;
+   507→      previousResult = {
+   508→        isWin,
+   509→        explanation: isWin
+   510→          ? `✓ ${number} (${actualColor.toUpperCase()}) matched ${this.lastPredictedColor.toUpperCase()}`
+   511→          : actualColor === 'green'
+   512→            ? `✗ ${number} (GREEN 0) — house edge, bet lost`
+   513→            : `✗ ${number} (${actualColor.toUpperCase()}) missed ${this.lastPredictedColor.toUpperCase()}`,
+   514→      };
+   515→
+   516→      if (isWin) {
+   517→        this.totalWins++; this.totalScore++;
+   518→        this.consecutiveMisses = 0; this.isRecoveryMode = false;
+   519→      } else {
+   520→        this.totalLosses++; this.totalScore--;
+   521→        this.consecutiveMisses++;
+   522→        if (this.consecutiveMisses >= RECOVERY_MISS_THRESHOLD) this.isRecoveryMode = true;
+   523→      }
+   524→
+   525→      // update system weights for systems that contributed
+   526→      const systems = ['pattern3', 'pattern2', 'markov', 'bayesian', 'gap', 'recovery', 'frequency', 'hot', 'oscillation', 'adaptive', 'survivorX'];
+   527→      for (const s of systems) {
+   528→        if (!this.systemWeights[s]) this.systemWeights[s] = { wins: 0, total: 0, ema: 0.5 };
+   529→      }
+   530→      // record combined outcome for noise filter
+   531→      this.recordNoise('combined', isWin);
+   532→    }
+   533→
+   534→    // ---- Record the spin ----
+   535→    this.spins.push({ number, color: actualColor, timestamp: Date.now() });
+   536→    if (bettable) {
+   537→      this.recentColors.push(bettable);
+   538→      if (this.recentColors.length > 50) this.recentColors.shift();
+   539→      this.pattern3.record(this.recentColors.slice(-4, -1), bettable);
+   540→      this.pattern2.record(this.recentColors.slice(-3, -1), bettable);
+   541→      this.markov.record(bettable);
+   542→      this.gap.record(bettable);
+   543→      this.entropy.record(bettable);
+   544→    }
+   545→    this.windowed.record(previousResult?.isWin ?? false);
+   546→
+   547→    // ---- Save P1 data BEFORE generating P2 ----
+   548→    const p1s1 = this.prevSystem1Color, p1s2 = this.prevSystem2Color, p1s3 = this.prevSystem3Color, p1c = this.prevCombinedColor;
+   549→    const p1s1L = this.prevSystem1Label, p1s2L = this.prevSystem2Label, p1s3L = this.prevSystem3Label, p1cL = this.prevCombinedLabel;
+   550→    const p1Src = this.prevCombinedSource;
+   551→    const p1Bet = this.prevBetAction;
+   552→
+   553→    // ---- Generate next prediction (P2) ----
+   554→    const prediction = this.generatePrediction();
+   555→    this.lastPrediction = prediction;
+   556→    this.lastPredictedColor = prediction ? prediction.combined.color : null;
+   557→
+   558→    // ---- Adaptive learning from outcome ----
+   559→    if (this.lastPredictedColor && bettable && this.spins.length >= 3) {
+   560→      const ctx = this.adaptive.getContext(this.recentColors, this.gap.gap('red'), this.gap.gap('black'), this.consecutiveMisses);
+   561→      const adaptivePick = this.adaptive.score(ctx);
+   562→      if (adaptivePick) {
+   563→        this.adaptive.learn(ctx, adaptivePick, bettable);
+   564→      }
+   565→    }
+   566→
+   567→    // ---- Create history entry ----
+   568→    let lastHistoryEntryId: number | null = null;
+   569→    if (previousResult && this.lastPredictedColor) {
+   570→      // re-evaluate: the prediction being judged is P1 (saved before this spin)
+   571→      const p1Color = p1c;
+   572→      const isWin = bettable !== null && p1Color !== null && p1Color === bettable;
+   573→      const s1Win = bettable !== null && p1s1 !== null && p1s1 === bettable;
+   574→      const s2Win = bettable !== null && p1s2 !== null && p1s2 === bettable;
+   575→      const s3Win = bettable !== null && p1s3 !== null && p1s3 === bettable;
+   576→      const combinedWin = isWin;
+   577→
+   578→      // recompute score based on P1 (the bet action that was shown)
+   579→      if (combinedWin) {
+   580→        // already added totalWins++ above under lastPredictedColor — but P1 is what was shown.
+   581→        // To keep consistent, we use the P1 outcome as the recorded one.
+   582→      }
+   583→
+   584→      const sourceTag = p1Src ? ` Source: ${p1Src}` : '';
+   585→      const betTag = p1Bet !== 'BET' ? ` [${p1Bet}]` : '';
+   586→      let explanation = previousResult.explanation + sourceTag + betTag;
+   587→
+   588→      this.predictionHistory.push({
+   589→        uniqueId: ++this.uniqueIdCounter,
+   590→        result: combinedWin ? 'WIN' : 'MISS',
+   591→        triggerNumber: number,
+   592→        totalNumber: this.spins.length,
+   593→        isWin: combinedWin,
+   594→        explanation,
+   595→        system1Result: p1s1L,
+   596→        system2Result: p1s2L,
+   597→        system3Result: p1s3L,
+   598→        combinedResult: p1cL,
+   599→        patternType: this.lastPrediction ? this.lastPrediction.patternType : 'wait',
+   600→        system1Win: s1Win,
+   601→        system2Win: s2Win,
+   602→        system3Win: s3Win,
+   603→        combinedWin,
+   604→        combinedSource: p1Src,
+   605→        predictedColor: p1Color ?? 'red',
+   606→        actualColor,
+   607→        score: this.totalScore,
+   608→        scoreDelta: combinedWin ? 1 : -1,
+   609→        betAction: p1Bet,
+   610→      });
+   611→      lastHistoryEntryId = this.uniqueIdCounter;
+   612→    }
+   613→
+   614→    // Save P2 labels for next evaluation
+   615→    if (prediction) {
+   616→      this.prevSystem1Color = prediction.system1.color;
+   617→      this.prevSystem2Color = prediction.system2.color;
+   618→      this.prevSystem3Color = prediction.system3.color;
+   619→      this.prevCombinedColor = prediction.combined.color;
+   620→      this.prevSystem1Label = prediction.system1.label;
+   621→      this.prevSystem2Label = prediction.system2.label;
+   622→      this.prevSystem3Label = prediction.system3.label;
+   623→      this.prevCombinedLabel = prediction.combined.label;
+   624→      this.prevCombinedSource = prediction.combined.source || '';
+   625→      this.prevBetAction = getBetAction(prediction.combined.confidence);
+   626→    }
+   627→
+   628→    const totalPredictions = this.totalWins + this.totalLosses;
+   629→    return {
+   630→      prediction,
+   631→      previousResult,
+   632→      stats: {
+   633→        totalSpins: this.spins.length,
+   634→        wins: this.totalWins,
+   635→        losses: this.totalLosses,
+   636→        score: this.totalScore,
+   637→        winRate: totalPredictions > 0 ? this.totalWins / totalPredictions : 0,
+   638→      },
+   639→      prevPredictionColors: { system1: p1s1, system2: p1s2, system3: p1s3, combined: p1c },
+   640→      lastHistoryEntryId,
+   641→    };
+   642→  }
+   643→
+   644→  // ===========================================================================
+   645→  // PREDICTION GENERATION
+   646→  // ===========================================================================
+   647→
+   648→  private generatePrediction(): SystemPrediction | null {
+   649→    // TREND-FIRST: Wait for 4 non-green spins before producing a prediction.
+   650→    // This gives the pattern tables, Markov chains, and Bayesian engine enough
+   651→    // data to produce a reliable signal. The Final Prediction panel stays empty
+   652→    // until 4 spins. AI Combined + Survivor X show from spin 1.
+   653→    if (this.recentColors.length < 4) return null;
+   654→
+   655→    const candidates: { color: Color; confidence: number; source: string; patternType: PatternType }[] = [];
+   656→
+   657→    // 1. Pattern-3 (3-color sequence)
+   658→    const p3 = this.pattern3.predict(this.recentColors.slice(-3));
+   659→    if (p3) candidates.push({ ...p3, source: 'pattern3', patternType: 'color-pattern' });
+   660→
+   661→    // 2. Pattern-2 (2-color sequence)
+   662→    const p2 = this.pattern2.predict(this.recentColors.slice(-2));
+   663→    if (p2) candidates.push({ ...p2, source: 'pattern2', patternType: 'color-pattern' });
+   664→
+   665→    // 3. Markov-2 (preferred) or Markov-1
+   666→    const mk2 = this.markov.predictOrder2();
+   667→    if (mk2) candidates.push({ ...mk2, source: 'markov2', patternType: 'markov' });
+   668→    const mk1 = this.markov.predictOrder1();
+   669→    if (mk1) candidates.push({ ...mk1, source: 'markov1', patternType: 'markov' });
+   670→
+   671→    // 4. Bayesian
+   672→    const patKey = this.recentColors.slice(-3).join('-');
+   673→    const bay = this.bayesian.predict(patKey);
+   674→    if (bay) candidates.push({ ...bay, source: 'bayesian', patternType: 'bayesian' });
+   675→
+   676→    // 5. Gap / Due
+   677→    const gp = this.gap.predict();
+   678→    if (gp) candidates.push({ ...gp, source: 'gap', patternType: 'gap' });
+   679→
+   680→    // 6. Frequency (recent color frequency)
+   681→    const freq = this.predictFrequency();
+   682→    if (freq) candidates.push({ ...freq, source: 'frequency', patternType: 'frequency' });
+   683→
+   684→    // 7. Oscillation (R-B alternating)
+   685→    const osc = this.predictOscillation();
+   686→    if (osc) candidates.push({ ...osc, source: 'oscillation', patternType: 'oscillation' });
+   687→
+   688→    // 8. Streak (same-color streak follow/break)
+   689→    const str = this.predictStreak();
+   690→    if (str) candidates.push({ ...str, source: 'streak', patternType: 'streak' });
+   691→
+   692→    // 9. Hot color (force recent dominant)
+   693→    const hot = this.predictHot();
+   694→    if (hot) candidates.push({ ...hot, source: 'hot', patternType: 'hot' });
+   695→
+   696→    // 10. Recovery
+   697→    if (this.isRecoveryMode) {
+   698→      const rec = this.predictRecovery();
+   699→      if (rec) candidates.push({ ...rec, source: 'recovery', patternType: 'recovery' });
+   700→    }
